@@ -491,7 +491,7 @@ static int _handler_dir_attach(struct iwn_wf_req *req, void *d) {
   }
   char fpath[4096];
   size_t ulen = strlen(req->path_unmatched);
-  if (spec->dir_len + ulen > sizeof(fpath)) {
+  if (spec->dir_len >= sizeof(fpath) || ulen >= sizeof(fpath) - spec->dir_len) {
     return 0;
   }
   memcpy(fpath, spec->dir, spec->dir_len);
