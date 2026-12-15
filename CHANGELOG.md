@@ -1,3 +1,11 @@
+# [v1.8.1] - 2026-12-15
+
+- http: Fixed an off-by-one stack buffer overflow in `iwn_wf_route_dir_attach()`.
+  `_handler_dir_attach()` accepted `dir_len + path_len == sizeof(fpath)` and wrote
+  the terminating NUL byte one byte past the 4096-byte stack buffer. A request whose
+  unmatched path length is `4096 - dir_len` reached the handler. The length check
+  now rejects the exact fit and any `dir_len >= sizeof(fpath)`.
+
 # [v1.8.0] - 2026-11-21
 
 - ssl: TLS settings (certificate chain, private key, CA bundle, ALPN protocols) are
