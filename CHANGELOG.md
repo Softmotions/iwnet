@@ -1,3 +1,9 @@
+# [v1.8.2] - 2026-12-24
+
+- Updated to iowow v1.7.4: the fallback pthread spinlock shim now uses release atomic stores in
+  `pthread_spin_unlock()` and `pthread_spin_init()`, fixing lock release ordering on weakly
+  ordered architectures such as ARM64 / Apple Silicon.
+
 # [v1.8.1] - 2026-12-15
 
 - http: Fixed an off-by-one stack buffer overflow in `iwn_wf_route_dir_attach()`.
