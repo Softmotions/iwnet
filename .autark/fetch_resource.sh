@@ -135,6 +135,20 @@ case "$PROJECT_URL" in
     ;;
 esac
 
+# iowow 1.8.1 and its nested binn-c dependency query Git even in source archives.
+case "$TARGET_VAR" in
+  IOWOW_SRC_DIR|BINNC_SRC_DIR)
+    if grep -Fq '@{ git rev-parse --short HEAD }' "$TARGET_DIR/Autark" &&
+       ! git -C "$TARGET_DIR" rev-parse --verify HEAD >/dev/null 2>&1; then
+      sed -i.bak 's/@{ git rev-parse --short HEAD }/archive/' "$TARGET_DIR/Autark"
+      rm -f "$TARGET_DIR/Autark.bak"
+      if [ "$TARGET_VAR" = IOWOW_SRC_DIR ]; then
+        cp "$0" "$TARGET_DIR/.autark/fetch_resource.sh"
+      fi
+    fi
+    ;;
+esac
+
 if [ -n "$TARGET_VAR" ]; then
   autark set "$TARGET_VAR=$TARGET_DIR"
 fi

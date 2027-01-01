@@ -3,18 +3,22 @@ install-sources {
  .autark/
  .clang-tidy
  .ignore
- .lvimrc
  Autark
+ BASE.md
  CHANGELOG.md
  LICENSE
  README.md
+ TESTS.md
  build.sh
  distr.autark
+ fuzz/
  grpc.autark
  http2.autark
+ iowow.autark
  libhive.autark
  s2n.autark
  src/
+ toolchains/
  tools/
  uncrustify.cfg
 }

@@ -13,16 +13,7 @@ New records are on the top.
 
 ## Windows: HTTP shell scenarios remain Unix-only
 
-- HTTP/2 server transport (`IWN_ENABLE_HTTP2=1`) and gRPC client/server
-  (`IWN_ENABLE_GRPC=1`) are ported to Windows via the MinGW-w64 `libhive`
-  port and verified under Wine (plaintext and TLS, client and server).
-- AWS s2n-tls (`IWN_ENABLE_S2N=1`) is ported to Windows/MinGW-w64 with a custom
-  socket I/O adapter and verified under Wine (WebSocket TLS and HTTP server). It
-  requires a MinGW OpenSSL static `libcrypto.a` supplied via
-  `IWN_S2N_OPENSSL_DIR`.
-- The Windows Autark runner covers the portable C suites, WebSocket s2n TLS and
-  gRPC tests through Wine (`GRPC_TEST_RUNNER`). The HTTP server/proxy/HTTP2
-  curl shell scenarios, Valgrind checks, Unix socket tests,
+- The HTTP server, proxy and HTTP/2 curl scenarios, Valgrind checks, Unix socket tests,
   `poller_pipe_test1`, `poller_proc_test2` and `tls_arm1` still require Unix.
   In particular, the process group tests use a POSIX shell and do not exercise
   Windows Job Objects.

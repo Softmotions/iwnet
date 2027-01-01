@@ -40,7 +40,8 @@ IWN_ENABLE_GRPC=1 IWN_ENABLE_S2N=1 BUILD_TYPE=Debug ./build.sh -c
 | `CC`                       | auto      | C compiler (`clang` is preferred, it enables the optional blocks API).                    |
 
 The external dependency sources can be overridden with `IOWOW_URL`, `LIBHIVE_URL` and
-`IWN_S2N_URL` (each defaults to a pinned upstream release). With `IWN_ENABLE_HTTP2=1`
+`IWN_S2N_URL`. The defaults use pinned iowow and s2n-tls releases and the libhive
+`main` branch. With `IWN_ENABLE_HTTP2=1`
 (or `IWN_ENABLE_GRPC=1`) the libhive static library and its public header are
 installed next to `libiwnet` (`libhive.a` in the library directory and
 `include/hive.h`); `libiwnet.pc` exports the prefix include directory, so code

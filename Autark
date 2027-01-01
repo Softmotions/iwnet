@@ -35,11 +35,6 @@ option { ENABLE_ASAN              Turn on address sanitizer }
 option { ENABLE_UBSAN             Turn on UB sanitizer }
 option { ENABLE_DEBINFO           Generate debuginfo even in release mode }
 
-set {
-  META_REVISION
-  @{ git rev-parse --short HEAD }
-}
-
 if { ${IWNET_RUN_TESTS}
   set {
     IWNET_BUILD_TESTS 1
