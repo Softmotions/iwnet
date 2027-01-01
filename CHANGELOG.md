@@ -1,3 +1,14 @@
+# [v1.8.4] - 2027-01-01
+
+- Added static Emscripten wasm32 builds for browsers and Node.js using
+  iowow v1.8.2 and binn-c v0.2.3. Neither target requires pthreads.
+- Added asynchronous HTTP with cancellation, WebSocket clients with
+  reconnects, timers and optional binary gRPC-Web in browsers.
+- Added an Asyncify poller for Node.js TCP sockets, including HTTP/1.1,
+  WebSockets, BearSSL and optional HTTP/2 and gRPC.
+- Fixed WebSocket reconnect cancellation during poller shutdown.
+- Added loopback integration tests for headless Firefox and Node.js.
+
 # [v1.8.3] - 2027-01-01
 
 - Added Windows x64 support with MinGW-w64 for HTTP/1.1, the web framework,
