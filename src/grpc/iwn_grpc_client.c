@@ -15,17 +15,15 @@
 #include <iowow/iwconv.h>
 
 #include <hive.h>
+#include "utils/iwn_socket.h"
+#include <errno.h>
 #include <string.h>
 #include <pthread.h>
-#include <fcntl.h>
-#include <sys/types.h>
-#include <sys/socket.h>
-#include <sys/un.h>
-#include <netdb.h>
+#if !defined(_WIN32)
 #include <netinet/tcp.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
+#include <sys/un.h>
 #include <unistd.h>
+#endif
 
 #ifdef IW_BLOCKS
 #include <Block.h>
@@ -112,7 +110,7 @@ struct iwn_grpc_client {
   struct iwhmap  *requests_map;
   struct iwulist  deferred_callbacks;
 
-  int      fd;              ///< Connection file descriptor
+  iwn_fd_t fd;              ///< Connection file descriptor
   unsigned flags;
 
   bool io_wouldblock;
@@ -326,14 +324,8 @@ static inline bool _hive_rc_is_ok_for_io(int rch, struct hive_session *sess) {
   return rch == HIVE_OK || rch == HIVE_ERR_WOULDBLOCK;
 }
 
-static iwrc _fd_make_non_blocking(int fd) {
-  int rci, flags;
-  while ((flags = fcntl(fd, F_GETFL, 0)) == -1 && errno == EINTR) ;
-  if (flags == -1) {
-    return iwrc_set_errno(IW_ERROR_ERRNO, errno);
-  }
-  while ((rci = fcntl(fd, F_SETFL, flags | O_NONBLOCK)) == -1 && errno == EINTR) ;
-  if (rci == -1) {
+static iwrc _fd_make_non_blocking(iwn_fd_t fd) {
+  if (iwn_socket_set_nonblock(fd, true) != 0) {
     return iwrc_set_errno(IW_ERROR_ERRNO, errno);
   }
   return 0;
@@ -505,15 +497,26 @@ static void _request_destroy(void *d) {
   iwpool_destroy(req->pool);
 }
 
-static iwrc _connect(struct iwn_grpc_client *client, int *out_fd) {
+static iwrc _connect(struct iwn_grpc_client *client, iwn_fd_t *out_fd) {
   iwrc rc = 0;
-  *out_fd = 0;
+  *out_fd = -1;
 
-  int fd = -1, rci;
+  iwn_fd_t fd = -1;
+  int rci;
   struct addrinfo *si = 0, *p = 0, hints = {
-    .ai_family = PF_UNSPEC,
+    .ai_family = AF_UNSPEC,
     .ai_socktype = SOCK_STREAM
   };
+
+  iwn_socket_global_init();
+
+#ifdef _WIN32
+  if (client->flags & _FLAG_NO_NETWORK) {
+    rc = IW_ERROR_NOT_IMPLEMENTED;
+    iwlog_ecode_error(rc, "grpc | Unix socket connections are not supported on Windows");
+    return rc;
+  }
+#endif
 
   char nbuf[IWNUMBUF_SIZE];
   snprintf(nbuf, sizeof(nbuf), "%d", client->url.port);
@@ -529,7 +532,7 @@ static iwrc _connect(struct iwn_grpc_client *client, int *out_fd) {
     int last_errno = 0;
     char last_addr[INET6_ADDRSTRLEN + 50] = { 0 };
 
-    for (p = si; p; p = p->ai_next) {
+    for (p = iwn_socket_addr_next(si, 0); p; p = iwn_socket_addr_next(si, p)) {
       char saddr[INET6_ADDRSTRLEN + 50];
       struct sockaddr *sa = p->ai_addr;
       void *addr = 0;
@@ -547,7 +550,7 @@ static iwrc _connect(struct iwn_grpc_client *client, int *out_fd) {
         goto finish;
       }
 
-      fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+      fd = iwn_socket_new(p->ai_family, p->ai_socktype, p->ai_protocol);
       if (fd < 0) {
         last_errno = errno;
         iwu_strncpy(last_addr, saddr, sizeof(last_addr));
@@ -557,12 +560,12 @@ static iwrc _connect(struct iwn_grpc_client *client, int *out_fd) {
 #ifdef TCP_SYNCNT
       {                  // Apply 7s default timeout on Linux
         int syn_ret = 2; // Send a total of 3 SYN packets
-        setsockopt(fd, IPPROTO_TCP, TCP_SYNCNT, &syn_ret, sizeof(syn_ret));
+        iwn_socket_setsockopt(fd, IPPROTO_TCP, TCP_SYNCNT, &syn_ret, sizeof(syn_ret));
       }
 #endif
 
       do {
-        rci = connect(fd, p->ai_addr, p->ai_addrlen);
+        rci = iwn_socket_connect(fd, p->ai_addr, (iwn_socklen_t) p->ai_addrlen);
       } while (rci == -1 && errno == EINTR);
 
       if (rci == 0) {
@@ -572,7 +575,7 @@ static iwrc _connect(struct iwn_grpc_client *client, int *out_fd) {
       last_errno = errno;
       iwu_strncpy(last_addr, saddr, sizeof(last_addr));
 
-      close(fd);
+      iwn_socket_close(fd);
       fd = -1;
     }
 
@@ -583,8 +586,9 @@ static iwrc _connect(struct iwn_grpc_client *client, int *out_fd) {
       rc = GRPC_ERROR_PEER_CONNECT;
       goto finish;
     }
+#if !defined(_WIN32)
   } else {
-    RCN(finish, fd = socket(AF_UNIX, SOCK_STREAM, 0));
+    RCN(finish, fd = iwn_socket_new(AF_UNIX, SOCK_STREAM, 0));
     struct sockaddr_un saddr = {
       .sun_family = AF_UNIX
     };
@@ -599,19 +603,22 @@ static iwrc _connect(struct iwn_grpc_client *client, int *out_fd) {
     RCC(rc, finish, _fd_make_non_blocking(fd));
 
     do {
-      rci = connect(fd, (void*) &saddr, sizeof(saddr));
+      rci = iwn_socket_connect(fd, (void*) &saddr, (iwn_socklen_t) sizeof(saddr));
     } while (rci == -1 && errno == EINTR);
 
     if (rci == -1) {
       if (!(client->flags & IWN_GRPC_LOG_QUIET)) {
         iwlog_warn("grpc | Error Unix socket connecting  %s %s", client->url.host, strerror(errno));
       }
-      close(fd), fd = -1;
+      iwn_socket_close(fd), fd = -1;
       goto finish;
     }
   }
+#else
+  }
+#endif
 
-  if (!INVALIDHANDLE(fd)) {
+  if (fd > -1) {
     *out_fd = fd;
   } else {
     rc = GRPC_ERROR_PEER_CONNECT;
@@ -623,7 +630,7 @@ finish:
   }
   if (rc) {
     if (fd > -1) {
-      close(fd);
+      iwn_socket_close(fd);
     }
   } else { // Make socket non-blocking after connection established
     rc = _fd_make_non_blocking(fd);
@@ -1385,8 +1392,8 @@ static iwrc _client_connect(struct iwn_grpc_client *client) {
 finish:
   if (rc) {
     if (client->fd > -1) {
-      shutdown(client->fd, SHUT_RDWR);
-      close(client->fd);
+      iwn_socket_shutdown(client->fd, SHUT_RDWR);
+      iwn_socket_close(client->fd);
       client->fd = -1;
     }
   }

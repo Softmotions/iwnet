@@ -2772,7 +2772,8 @@ bool iwn_http_response_write_jbl(
   struct iwxstr *xstr;
   RCB(finish, xstr = iwxstr_create_empty());
   RCC(rc, finish, jbl_as_json(jbl, jbl_xstr_json_printer, xstr, 0));
-  RCC(rc, finish, iwn_http_response_write_transfer_buf(request, status_code, "application/json", xstr));
+  rc = iwn_http_response_write_transfer_buf(request, status_code, "application/json", xstr);
+  xstr = 0;
 
 finish:
   if (rc) {
@@ -2791,7 +2792,8 @@ bool iwn_http_response_write_jbn(
   struct iwxstr *xstr;
   RCB(finish, xstr = iwxstr_create_empty());
   RCC(rc, finish, jbn_as_json(n, jbl_xstr_json_printer, xstr, 0));
-  RCC(rc, finish, iwn_http_response_write_transfer_buf(request, status_code, "application/json", xstr));
+  rc = iwn_http_response_write_transfer_buf(request, status_code, "application/json", xstr);
+  xstr = 0;
 
 finish:
   if (rc) {

@@ -12,14 +12,14 @@
 #include <iowow/iwhmap.h>
 
 #include <hive.h>
+#include "utils/iwn_socket.h"
+#include <errno.h>
 #include <string.h>
 #include <pthread.h>
-#include <fcntl.h>
-#include <sys/types.h>
-#include <sys/socket.h>
+#if !defined(_WIN32)
 #include <sys/un.h>
-#include <netdb.h>
 #include <unistd.h>
+#endif
 
 #ifdef IW_BLOCKS
 #include <Block.h>
@@ -27,6 +27,34 @@
 
 #define _FLAG_SECURE     0x100U
 #define _FLAG_NO_NETWORK 0x200U
+
+#if defined(_WIN32)
+static inline struct iwhmap* _fdmap_create(void) {
+  return iwhmap_create_u64(0);
+}
+
+static inline iwrc _fdmap_put(struct iwhmap *m, iwn_fd_t fd, void *val) {
+  return iwhmap_put_u64(m, (uint64_t) (uintptr_t) fd, val);
+}
+
+static inline void _fdmap_remove(struct iwhmap *m, iwn_fd_t fd) {
+  iwhmap_remove_u64(m, (uint64_t) (uintptr_t) fd);
+}
+
+#else
+static inline struct iwhmap* _fdmap_create(void) {
+  return iwhmap_create_u32(0);
+}
+
+static inline iwrc _fdmap_put(struct iwhmap *m, iwn_fd_t fd, void *val) {
+  return iwhmap_put_u32(m, (uint32_t) fd, val);
+}
+
+static inline void _fdmap_remove(struct iwhmap *m, iwn_fd_t fd) {
+  iwhmap_remove_u32(m, (uint32_t) fd);
+}
+
+#endif
 
 enum _rx_state {
   _RX_HEADER,
@@ -79,7 +107,7 @@ struct iwn_grpc_server_conn {
 
   pthread_mutex_t mtx;
 
-  int      fd;
+  iwn_fd_t fd;
   unsigned flags;
 
   bool io_wouldblock;
@@ -136,7 +164,7 @@ struct iwn_grpc_server {
   /// TLS settings shared by all server connections, `0` if the server is not secure.
   struct iwn_tls_server_config *tls_config;
 
-  int      listen_fd;
+  iwn_fd_t listen_fd;
   unsigned flags;
 
   bool opened;
@@ -1488,7 +1516,7 @@ static void _conn_on_dispose(struct iwn_poller_adapter *pa, void *user_data) {
   conn->pa = 0;
 
   pthread_mutex_lock(&conn->server->mtx);
-  iwhmap_remove_u32(conn->server->conns_map, conn->fd);
+  _fdmap_remove(conn->server->conns_map, conn->fd);
   pthread_mutex_unlock(&conn->server->mtx);
   iwref_unref(&conn->ref); // server map ref
 
@@ -1583,7 +1611,7 @@ finish:
   return rc;
 }
 
-static iwrc _conn_create(struct iwn_grpc_server *server, int fd, struct iwn_grpc_server_conn **out) {
+static iwrc _conn_create(struct iwn_grpc_server *server, iwn_fd_t fd, struct iwn_grpc_server_conn **out) {
   iwrc rc = 0;
   *out = 0;
 
@@ -1619,7 +1647,7 @@ static iwrc _conn_create(struct iwn_grpc_server *server, int fd, struct iwn_grpc
   iwref_init(&conn->ref, conn, _conn_destroy);
 
   pthread_mutex_lock(&server->mtx);
-  rc = iwhmap_put_u32(server->conns_map, fd, conn);
+  rc = _fdmap_put(server->conns_map, fd, conn);
   pthread_mutex_unlock(&server->mtx);
   if (rc) {
     iwref_unref(&conn->ref);
@@ -1630,7 +1658,7 @@ static iwrc _conn_create(struct iwn_grpc_server *server, int fd, struct iwn_grpc
   rc = _conn_start(conn);
   if (rc) {
     pthread_mutex_lock(&server->mtx);
-    iwhmap_remove_u32(server->conns_map, fd);
+    _fdmap_remove(server->conns_map, fd);
     pthread_mutex_unlock(&server->mtx);
     iwref_unref(&conn->ref); // server map ref
     iwref_unref(&conn->ref); // initial ref (poller adapter was not created)
@@ -1695,9 +1723,9 @@ static int64_t _server_on_ready(const struct iwn_poller_task *t, uint32_t events
 
   while (!server->closed_by_api) {
     struct sockaddr_storage sockaddr = { 0 };
-    socklen_t sockaddr_len = sizeof(sockaddr);
+    iwn_socklen_t sockaddr_len = sizeof(sockaddr);
 
-    int fd = accept(t->fd, (struct sockaddr*) &sockaddr, &sockaddr_len);
+    iwn_fd_t fd = iwn_socket_accept(t->fd, (struct sockaddr*) &sockaddr, &sockaddr_len);
     if (fd < 0) {
       if (errno == EINTR) {
         continue;
@@ -1710,20 +1738,18 @@ static int64_t _server_on_ready(const struct iwn_poller_task *t, uint32_t events
       break;
     }
 
-    fcntl(fd, F_SETFD, FD_CLOEXEC);
-
-    int flags = fcntl(fd, F_GETFL, 0);
-    if (flags == -1 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) == -1) {
-      close(fd);
+    iwn_socket_set_cloexec(fd);
+    if (iwn_socket_set_nonblock(fd, true) != 0) {
+      iwn_socket_close(fd);
       continue;
     }
 
     struct iwn_grpc_server_conn *conn = 0;
     iwrc rc = _conn_create(server, fd, &conn);
     if (rc) {
-      close(fd);
+      iwn_socket_close(fd);
       if (!(server->spec.flags & IWN_GRPC_LOG_QUIET)) {
-        iwlog_ecode_error(rc, "grpc | Failed to create server connection fd: %d", fd);
+        iwlog_ecode_error(rc, "grpc | Failed to create server connection fd: %lld", (long long) fd);
       }
     }
   }
@@ -1785,7 +1811,7 @@ finish:
 
 static iwrc _listen_socket_open(struct iwn_grpc_server *server) {
   iwrc rc = 0;
-  int fd = -1;
+  iwn_fd_t fd = -1;
   int optval = 1;
   struct iwn_grpc_server_spec *spec = &server->spec;
 
@@ -1799,7 +1825,14 @@ static iwrc _listen_socket_open(struct iwn_grpc_server *server) {
     .fd = -1,
   };
 
+  iwn_socket_global_init();
+
   if (server->flags & _FLAG_NO_NETWORK) {
+#if defined(_WIN32)
+    rc = IW_ERROR_NOT_IMPLEMENTED;
+    iwlog_ecode_error(rc, "grpc | Unix socket listeners are not supported on Windows");
+    goto finish;
+#else
     struct sockaddr_un saddr = {
       .sun_family = AF_UNIX,
     };
@@ -1813,8 +1846,9 @@ static iwrc _listen_socket_open(struct iwn_grpc_server *server) {
     memcpy(saddr.sun_path, server->url.host, listensz + 1);
 
     unlink(saddr.sun_path);
-    RCN(finish, fd = socket(AF_UNIX, SOCK_STREAM, 0));
-    RCN(finish, bind(fd, (void*) &saddr, sizeof(saddr)));
+    RCN(finish, fd = iwn_socket_new(AF_UNIX, SOCK_STREAM, 0));
+    RCN(finish, iwn_socket_bind(fd, (void*) &saddr, (iwn_socklen_t) sizeof(saddr)));
+#endif
   } else {
     struct addrinfo hints = {
       .ai_socktype = SOCK_STREAM,
@@ -1833,17 +1867,17 @@ static iwrc _listen_socket_open(struct iwn_grpc_server *server) {
       goto finish;
     }
 
-    for (rp = result; rp; rp = rp->ai_next) {
-      fd = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
+    for (rp = iwn_socket_addr_next(result, 0); rp; rp = iwn_socket_addr_next(result, rp)) {
+      fd = iwn_socket_new(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
       if (fd < 0) {
         continue;
       }
-      fcntl(fd, F_SETFD, FD_CLOEXEC);
-      setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &optval, sizeof(optval));
-      if (bind(fd, rp->ai_addr, rp->ai_addrlen) == 0) {
+      iwn_socket_set_cloexec(fd);
+      iwn_socket_setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &optval, sizeof(optval));
+      if (iwn_socket_bind(fd, rp->ai_addr, (iwn_socklen_t) rp->ai_addrlen) == 0) {
         break;
       }
-      close(fd);
+      iwn_socket_close(fd);
       fd = -1;
     }
     freeaddrinfo(result);
@@ -1855,10 +1889,12 @@ static iwrc _listen_socket_open(struct iwn_grpc_server *server) {
     }
   }
 
-  RCN(finish, optval = fcntl(fd, F_GETFL, 0));
-  RCN(finish, fcntl(fd, F_SETFL, optval | O_NONBLOCK));
+  if (iwn_socket_set_nonblock(fd, true) != 0) {
+    rc = iwrc_set_errno(IW_ERROR_ERRNO, errno);
+    goto finish;
+  }
 
-  if (listen(fd, 64) == -1) {
+  if (iwn_socket_listen(fd, 64) != 0) {
     rc = iwrc_set_errno(IW_ERROR_ERRNO, errno);
     goto finish;
   }
@@ -1877,7 +1913,7 @@ static iwrc _listen_socket_open(struct iwn_grpc_server *server) {
 finish:
   if (rc) {
     if (fd > -1) {
-      close(fd);
+      iwn_socket_close(fd);
     }
   }
   return rc;
@@ -1936,7 +1972,7 @@ iwrc iwn_grpc_server_open(const struct iwn_grpc_server_spec *spec_, struct iwn_g
     RCB(finish, server->spec.grpc.accept_encoding = iwpool_strdup2(pool, server->spec.grpc.accept_encoding));
   }
 
-  RCB(finish, server->conns_map = iwhmap_create_u32(0));
+  RCB(finish, server->conns_map = _fdmap_create());
 
   // Initial reference is owned by the API caller and released by iwn_grpc_server_close().
   iwref_init(&server->ref, server, _server_destroy);
@@ -2025,7 +2061,7 @@ bool iwn_grpc_server_close(struct iwn_grpc_server *server) {
   }
 
   if (server->listen_fd > -1) {
-    int fd = server->listen_fd;
+    iwn_fd_t fd = server->listen_fd;
     server->listen_fd = -1;
     iwn_poller_remove(server->poller, fd);
   }

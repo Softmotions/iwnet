@@ -61,7 +61,7 @@ struct iwn_ws_client {
   uint8_t  state;
   uint8_t  flags;
   atomic_uchar  reconnect_attempt;
-  volatile bool close_cas;
+  atomic_bool   close_cas;
   volatile bool dispose_cas;
   char client_key[32];
   bool quiet;
@@ -496,6 +496,9 @@ static int64_t _on_poller_adapter_event(struct iwn_poller_adapter *pa, void *use
   if (ws->pa != pa) {
     ws->pa = pa;
   }
+  if (ws->close_cas) {
+    goto finish;
+  }
 
   if (IW_UNLIKELY(!(ws->state & _STATE_HANDSHAKE_RECV))) {
     ret = _on_handshake_event(pa, user_data, events);
@@ -518,6 +521,10 @@ static int64_t _on_poller_adapter_event(struct iwn_poller_adapter *pa, void *use
   }
 
 finish:
+  // on_connected or on_message may have requested a close.
+  if (ws->close_cas) {
+    ret = -1;
+  }
   pthread_mutex_unlock(&ws->mtx);
   return ret == 0 ? -1 : ret;
 }
@@ -852,8 +859,25 @@ void iwn_ws_client_close_by_fd(struct iwn_poller *p, iwn_fd_t fd) {
 }
 
 void iwn_ws_client_close(struct iwn_ws_client *ws) {
-  if (__sync_bool_compare_and_swap(&ws->close_cas, false, true)) {
-    iwn_poller_remove(ws->spec.poller, ws->fd);
+  if (!ws) {
+    return;
+  }
+  pthread_mutex_lock(&ws->mtx);
+  if (atomic_exchange(&ws->close_cas, true)) {
+    pthread_mutex_unlock(&ws->mtx);
+    return;
+  }
+  struct iwn_poller *poller = ws->spec.poller;
+  iwn_fd_t fd = ws->fd;
+  bool remove = true;
+  if ((ws->flags & _FLAG_SECURE) && ws->pa) {
+    // A full socket may never become writable to start TLS shutdown.
+    iwn_poller_set_timeout(poller, fd, IWN_TLS_SHUTDOWN_TIMEOUT_SEC);
+    remove = ws->pa->arm(ws->pa, IWN_POLLOUT) != 0;
+  }
+  pthread_mutex_unlock(&ws->mtx);
+  if (remove) {
+    iwn_poller_remove(poller, fd);
   }
 }
 

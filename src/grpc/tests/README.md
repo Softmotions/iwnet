@@ -32,4 +32,17 @@ which stops the option parsing of the test harness:
 src/grpc/tests/tests.sh [--port PORT] [--ssl]
 ```
 
+On Windows the test binaries can be cross-compiled with MinGW-w64 and executed
+under Wine; the Python servers keep running on the build host:
+
+```sh
+GRPC_TEST_RUNNER=wine src/grpc/tests/tests.sh \
+  --bin-dir autark-cache/windows-x86_64/src/grpc/tests
+GRPC_TEST_RUNNER=wine src/grpc/tests/tests.sh \
+  --bin-dir autark-cache/windows-x86_64/src/grpc/tests --ssl
+```
+
+The in-process `grpc_test_server1` and `grpc_test_flowcontrol` tests use
+loopback TCP ports on Windows and a UNIX socket on Unix hosts.
+
 See [TESTS.md](../../../TESTS.md) for the test harness documentation.

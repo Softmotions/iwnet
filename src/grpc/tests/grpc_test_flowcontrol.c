@@ -16,36 +16,33 @@
 #include "iwtests.h"
 #include "iwn_grpc_client.h"
 #include "iwn_poller.h"
+#include "utils/iwn_socket.h"
 
 #include <iowow/iwlog.h>
 
 #include <pthread.h>
 #include <errno.h>
-#include <fcntl.h>
-#include <poll.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
 #include <sys/stat.h>
+#include <time.h>
+#if !defined(_WIN32)
+#include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/un.h>
-#include <time.h>
 #include <unistd.h>
+#endif
 
 #define UPLOAD_SIZE        (256 * 1024)
 #define WINDOW_INCREMENT   (1024 * 1024)
 #define WINDOW_DELAY_MS    300
 #define REQUEST_TIMEOUT_MS 10000
 
-#ifndef MSG_NOSIGNAL
-#define MSG_NOSIGNAL 0
-#endif
-
 struct _mock {
-  int      listen_fd;
-  int      client_fd;
+  iwn_fd_t listen_fd;
+  iwn_fd_t client_fd;
   uint32_t stream_id;
   bool     settings_acked;
   bool     window_sent;
@@ -67,6 +64,7 @@ struct _fixture {
   pthread_t mock_thread;
   pthread_t poll_thread;
   char      sock_path[256];
+  uint16_t  tcp_port;
   bool      skip_teardown;
 };
 
@@ -77,15 +75,19 @@ static struct _test_result _res = {
 };
 
 static int64_t _now_ms(void) {
+#if defined(_WIN32)
+  return (int64_t) GetTickCount64();
+#else
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (int64_t) ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+#endif
 }
 
-static int _write_exact(int fd, const void *buf, size_t len) {
+static int _write_exact(iwn_fd_t fd, const void *buf, size_t len) {
   const uint8_t *p = buf;
   while (len) {
-    ssize_t n = send(fd, p, len, MSG_NOSIGNAL);
+    ssize_t n = iwn_socket_send(fd, p, len, IWN_MSG_NOSIGNAL);
     if (n > 0) {
       p += n;
       len -= n;
@@ -100,7 +102,7 @@ static int _write_exact(int fd, const void *buf, size_t len) {
 }
 
 static void _send_frame(
-  int fd, uint8_t type, uint8_t flags, uint32_t stream_id,
+  iwn_fd_t fd, uint8_t type, uint8_t flags, uint32_t stream_id,
   const uint8_t *payload, uint32_t len) {
   uint8_t hdr[9] = {
     (uint8_t) (len >> 16),
@@ -119,15 +121,15 @@ static void _send_frame(
   }
 }
 
-static void _send_settings(int fd) {
+static void _send_settings(iwn_fd_t fd) {
   _send_frame(fd, 4, 0, 0, 0, 0);
 }
 
-static void _send_settings_ack(int fd) {
+static void _send_settings_ack(iwn_fd_t fd) {
   _send_frame(fd, 4, 1, 0, 0, 0);
 }
 
-static void _send_window_update(int fd, uint32_t stream_id, uint32_t increment) {
+static void _send_window_update(iwn_fd_t fd, uint32_t stream_id, uint32_t increment) {
   uint8_t payload[4] = {
     (uint8_t) (increment >> 24),
     (uint8_t) (increment >> 16),
@@ -139,11 +141,11 @@ static void _send_window_update(int fd, uint32_t stream_id, uint32_t increment) 
 
 /// Reads exactly `len` bytes.
 /// Returns 1 on success, 0 on timeout without any received bytes, -1 on EOF/error.
-static int _read_exact_to(int fd, void *buf, size_t len) {
+static int _read_exact_to(iwn_fd_t fd, void *buf, size_t len) {
   uint8_t *p = buf;
   size_t total = 0;
   while (total < len) {
-    ssize_t n = recv(fd, p + total, len - total, 0);
+    ssize_t n = iwn_socket_recv(fd, p + total, len - total, 0);
     if (n > 0) {
       total += n;
       continue;
@@ -154,7 +156,7 @@ static int _read_exact_to(int fd, void *buf, size_t len) {
     if (errno == EINTR) {
       continue;
     }
-    if (errno == EAGAIN || errno == EWOULDBLOCK) {
+    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ETIMEDOUT) {
       return total == 0 ? 0 : -1;
     }
     return -1;
@@ -162,7 +164,7 @@ static int _read_exact_to(int fd, void *buf, size_t len) {
   return 1;
 }
 
-static int _skip_bytes(int fd, uint32_t len, volatile bool *stop) {
+static int _skip_bytes(iwn_fd_t fd, uint32_t len, volatile bool *stop) {
   uint8_t tmp[4096];
   while (len) {
     size_t chunk = len < sizeof(tmp) ? len : sizeof(tmp);
@@ -183,29 +185,41 @@ static int _skip_bytes(int fd, uint32_t len, volatile bool *stop) {
 
 static void* _mock_thread(void *arg) {
   struct _mock *m = arg;
-  int fd = -1;
+  iwn_fd_t fd = -1;
 
   while (!m->stop) {
-    struct pollfd pfd = {
-      .fd = m->listen_fd,
-      .events = POLLIN,
-    };
-    int pr = poll(&pfd, 1, 50);
-    if (pr > 0 && (pfd.revents & POLLIN)) {
-      fd = accept(m->listen_fd, 0, 0);
+    fd = iwn_socket_accept(m->listen_fd, 0, 0);
+    if (fd > -1) {
       break;
     }
-    if (pr < 0 && errno != EINTR) {
+    if (errno == EINTR) {
+      continue;
+    }
+    if (errno != EAGAIN && errno != EWOULDBLOCK) {
       return 0;
     }
+#if defined(_WIN32)
+    Sleep(1);
+#else
+    struct timespec ts = { .tv_sec = 0, .tv_nsec = 1000000 };
+    nanosleep(&ts, 0);
+#endif
   }
   if (fd < 0) {
     return 0;
   }
   m->client_fd = fd;
 
+#if defined(_WIN32)
+  DWORD tv = 50;
+#else
   struct timeval tv = { .tv_sec = 0, .tv_usec = 50000 };
-  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+#endif
+  // Winsock inherits nonblocking mode from the listener. The mock needs timed reads.
+  if (  iwn_socket_set_nonblock(fd, false)
+     || iwn_socket_setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv))) {
+    goto done;
+  }
 
   // A real server sends SETTINGS as its first frame.
   _send_settings(fd);
@@ -260,7 +274,7 @@ static void* _mock_thread(void *arg) {
   }
 
 done:
-  close(fd);
+  iwn_socket_close(fd);
   m->client_fd = -1;
   return 0;
 }
@@ -311,6 +325,22 @@ static iwrc _wait_drained(void) {
 
 static iwrc _mock_listen(struct _mock *m) {
   iwrc rc = 0;
+  iwn_socket_global_init();
+
+#if defined(_WIN32)
+  struct sockaddr_in sa = {
+    .sin_family = AF_INET,
+    .sin_addr.s_addr = htonl(INADDR_LOOPBACK),
+    .sin_port = 0,
+  };
+  RCN(finish, m->listen_fd = iwn_socket_new(AF_INET, SOCK_STREAM, IPPROTO_TCP));
+  int optval = 1;
+  iwn_socket_setsockopt(m->listen_fd, SOL_SOCKET, SO_REUSEADDR, &optval, sizeof(optval));
+  RCN(finish, iwn_socket_bind(m->listen_fd, (struct sockaddr*) &sa, sizeof(sa)));
+  iwn_socklen_t slen = sizeof(sa);
+  RCN(finish, iwn_socket_getsockname(m->listen_fd, (struct sockaddr*) &sa, &slen));
+  _fx.tcp_port = ntohs(sa.sin_port);
+#else
   struct sockaddr_un sa = { .sun_family = AF_UNIX };
 
   mkdir("/tmp/pi", 0700);
@@ -323,13 +353,11 @@ static iwrc _mock_listen(struct _mock *m) {
   }
   memcpy(sa.sun_path, _fx.sock_path, path_len + 1);
 
-  RCN(finish, m->listen_fd = socket(AF_UNIX, SOCK_STREAM, 0));
-  RCN(finish, bind(m->listen_fd, (void*) &sa, sizeof(sa)));
-  RCN(finish, listen(m->listen_fd, 1));
-
-  int flags = fcntl(m->listen_fd, F_GETFL, 0);
-  RCN(finish, flags);
-  RCN(finish, fcntl(m->listen_fd, F_SETFL, flags | O_NONBLOCK));
+  RCN(finish, m->listen_fd = iwn_socket_new(AF_UNIX, SOCK_STREAM, 0));
+  RCN(finish, iwn_socket_bind(m->listen_fd, (void*) &sa, (iwn_socklen_t) sizeof(sa)));
+#endif
+  RCN(finish, iwn_socket_listen(m->listen_fd, 1));
+  RCN(finish, iwn_socket_set_nonblock(m->listen_fd, true));
 
 finish:
   return rc;
@@ -339,7 +367,9 @@ static iwrc _fixture_start(void) {
   iwrc rc = 0;
   char url[300];
 
+#if !defined(_WIN32)
   signal(SIGPIPE, SIG_IGN);
+#endif
   _fx.mock.listen_fd = -1;
   _fx.mock.client_fd = -1;
 
@@ -350,7 +380,11 @@ static iwrc _fixture_start(void) {
     goto finish;
   }
 
+#if defined(_WIN32)
+  snprintf(url, sizeof(url), "grpc+plaintext://127.0.0.1:%u", (unsigned) _fx.tcp_port);
+#else
   snprintf(url, sizeof(url), "grpc+socket://%s", _fx.sock_path);
+#endif
   RCC(rc, finish, iwn_grpc_init());
   RCC(rc, finish, iwn_poller_create(2, 1, &_fx.poller));
 
@@ -385,21 +419,23 @@ static void _fixture_stop(void) {
 
   _fx.mock.stop = true;
   if (_fx.mock.client_fd > -1) {
-    shutdown(_fx.mock.client_fd, SHUT_RDWR);
+    iwn_socket_shutdown(_fx.mock.client_fd, SHUT_RDWR);
   }
   if (_fx.mock.listen_fd > -1) {
-    shutdown(_fx.mock.listen_fd, SHUT_RDWR);
+    iwn_socket_shutdown(_fx.mock.listen_fd, SHUT_RDWR);
   }
   if (_fx.mock_thread) {
     pthread_join(_fx.mock_thread, 0);
   }
   if (_fx.mock.listen_fd > -1) {
-    close(_fx.mock.listen_fd);
+    iwn_socket_close(_fx.mock.listen_fd);
     _fx.mock.listen_fd = -1;
   }
+#if !defined(_WIN32)
   if (_fx.sock_path[0]) {
     unlink(_fx.sock_path);
   }
+#endif
 }
 
 static int _suite_init(void) {

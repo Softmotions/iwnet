@@ -317,7 +317,8 @@ IW_EXPORT void iwn_http_response_body_clear(struct iwn_http_req*);
 /// Set response body.
 /// @param body Body data buffer
 /// @param body_len Body data length
-/// @param body_free Optional body dispose callback.
+/// @param body_free Optional body dispose callback. Without a callback, the buffer
+///                  must remain valid until ::iwn_http_response_end() returns.
 ///
 IW_EXPORT void iwn_http_response_body_set(
   struct iwn_http_req*,
@@ -334,6 +335,7 @@ IW_EXPORT iwrc iwn_http_response_end(struct iwn_http_req*);
 IW_EXPORT bool iwn_http_response_by_code(struct iwn_http_req*, int code);
 
 /// Writes a given response `body` and completes response for specified request.
+/// The caller may reuse the buffer when this call returns.
 IW_EXPORT bool iwn_http_response_write(
   struct iwn_http_req*,
   int         status_code,
@@ -341,9 +343,8 @@ IW_EXPORT bool iwn_http_response_write(
   const char *body,
   ssize_t     body_len);
 
-/// Writes a given reponse `buf` and transfers ownership over this buffer.
-/// This method has less memory relocations comaping to `iwn_http_response_write`
-iwrc iwn_http_response_write_transfer_buf(
+/// Writes a response and takes ownership of `buf`, including on error.
+IW_EXPORT iwrc iwn_http_response_write_transfer_buf(
   struct iwn_http_req *request,
   int                  status_code,
   const char          *content_type,

@@ -29,6 +29,7 @@ IWN_ENABLE_GRPC=1 IWN_ENABLE_S2N=1 BUILD_TYPE=Debug ./build.sh -c
 | `IWN_ENABLE_GRPC`          | `0`       | Build the gRPC server/client (requires libhive).                                          |
 | `IWN_ENABLE_HTTP2`         | `0`       | Build the HTTP/2 server transport (requires libhive).                                     |
 | `IWN_ENABLE_S2N`           | `0`       | Build the AWS s2n-tls TLS backend (fetched and compiled, needs `cmake` + OpenSSL `libcrypto`). |
+| `IWN_S2N_OPENSSL_DIR`      | auto      | Windows/MinGW OpenSSL prefix used by s2n-tls (`include/`, `lib`/`lib64` `libcrypto.a`).       |
 | `IWNET_BUILD_SHARED_LIBS`  | `0`       | Also build `libiwnet` as a shared library.                                                |
 | `IWNET_BUILD_TESTS`        | `0`       | Build the test cases.                                                                     |
 | `IWNET_RUN_TESTS`          | `0`       | Build and run the test cases.                                                             |
@@ -46,7 +47,7 @@ installed next to `libiwnet` (`libhive.a` in the library directory and
 that drives a libhive session directly (for example an HTTP/2 client) can
 `#include <hive.h>`. The s2n-tls build can be tuned
 with `IWN_S2N_CMAKE_ARGS` (extra CMake arguments) and `IWN_S2N_LIBS` (libraries required to
-link it, `-lcrypto` by default). s2n-tls stacktraces are disabled by default to avoid the
+link it, `-lcrypto` by default on Unix). s2n-tls stacktraces are disabled by default to avoid the
 `execinfo` link dependency on BSD systems; pass `IWN_S2N_CMAKE_ARGS="-DS2N_STACKTRACE=ON"`
 (and the required libraries in `IWN_S2N_LIBS`) to re-enable them. A complete list of the
 available options is printed by:
@@ -80,6 +81,24 @@ provided by Homebrew (keg-only), so point both the s2n-tls build and the final l
     ./build.sh -c
 ```
 
+On Windows/MinGW-w64 s2n-tls uses custom socket I/O callbacks and requires a
+static OpenSSL `libcrypto.a` for the target toolchain. Set `IWN_S2N_OPENSSL_DIR` to the
+absolute OpenSSL prefix containing `include/` and `lib64/` or `lib/`. It defaults to
+the toolchain sysroot for cross builds and `/mingw64` in a native MSYS2 MinGW64 shell.
+
+```sh
+# Native MSYS2 MinGW64
+CC=gcc IWN_ENABLE_S2N=1 IWN_S2N_OPENSSL_DIR=/mingw64 ./build.sh
+
+# Cross compilation from Linux
+IWN_ENABLE_S2N=1 IWN_S2N_OPENSSL_DIR=/path/to/mingw-openssl \
+  ./build.sh --toolchain=toolchains/windows-x86_64.autark -H autark-cache/windows-s2n
+```
+
+The default Windows link selects `libcrypto.a` even when `libcrypto.dll.a` is
+also installed and adds the Winsock and CryptoAPI libraries. The build script
+removes the ELF-only `-Wa,--noexecstack` flag from the fetched s2n-tls sources.
+
 The backend is selected per server/client with the `tls_impl` field of
 `iwn_http_server_ssl_spec`, `iwn_grpc_server_spec::ssl`, `iwn_grpc_client_spec::ssl`
 and `iwn_ws_client_spec`. The zero value (and the default when the field is not set)
@@ -97,11 +116,12 @@ struct iwn_http_server_ssl_spec ssl = {
 
 Use `iwn_tls_impl_available()` to check whether the requested backend is compiled in.
 
-Both backends create the TLS server state per accepted connection: the certificate
-chain and the private key are parsed for every accepted connection, no TLS
-configuration is shared between connections. Neither backend sends the TLS
-`close_notify` alert on teardown, the connection is simply released; peers see a
-transport level close rather than an orderly TLS shutdown.
+With either backend the HTTP server parses its certificate chain and private key
+once per TLS configuration. Each accepted connection has its own TLS state and
+borrows the current configuration. On connection teardown both backends attempt to
+flush a TLS `close_notify` alert before the transport is closed; if the nonblocking
+flush cannot complete (or the peer has already gone), the connection is still
+released.
 
 ## Build from sources
 
@@ -155,18 +175,23 @@ Windows specifics and current limitations:
 
 * The poller uses `WSAPoll`; polled descriptors must be sockets (plain pipes and
   file handles are not pollable). Timeout tasks (`IWN_POLLTIMEOUT`) are supported.
-* Unix domain sockets (`socket://` listen addresses and websocket URLs) are not
-  supported.
+* Unix domain sockets (`socket://` listen addresses, websocket URLs and
+  `grpc+socket://` gRPC URLs) are not supported; gRPC over TCP (`grpc://`,
+  `grpc+plaintext://`) works.
 * `iwn_proc` uses `CreateProcess` with dedicated I/O threads instead of poller
   pipes; `kill_process_group` is implemented with Windows Job Objects.
-* The optional s2n-tls, HTTP/2 and gRPC components are not ported to Windows.
+* The HTTP/2 server transport (`IWN_ENABLE_HTTP2=1`) and gRPC client/server
+  (`IWN_ENABLE_GRPC=1`) are supported on Windows over TCP with BearSSL TLS.
+  AWS s2n-tls (`IWN_ENABLE_S2N=1`) is also supported on Windows/MinGW-w64 and
+  requires a MinGW OpenSSL `libcrypto.a` via `IWN_S2N_OPENSSL_DIR`.
 * `iwn_proc_spec::on_fork_child` runs in the parent before `CreateProcess`.
   The child can write to `comm_fds[1]` and read from `comm_fds[2]` using the
   inherited Windows handles. Spawn returns `IW_ERROR_OVERFLOW` if a handle
   cannot be passed through the existing `int` array.
 * `IWNET_RUN_TESTS=1` runs the portable poller, process, HTTP parser, web
-  framework, BearSSL and WebSocket suites. The POSIX shell scenarios, Unix socket,
-  pipe and process group tests, `tls_arm1` and Valgrind checks remain Unix-only.
+  framework, BearSSL, WebSocket and gRPC suites. The HTTP server/proxy and HTTP/2
+  curl shell scenarios, Unix socket, pipe and process group tests, `tls_arm1` and
+  Valgrind checks remain Unix-only.
 
 ### Testing under Wine
 
@@ -183,3 +208,44 @@ WINEPREFIX="$PWD/autark-cache/wine" WINEDEBUG=-all \
 The cross build uses the toolchain runner when configured and defaults to
 `wine`. Native Windows builds run the executables directly. Set
 `IWNET_BUILD_TESTS=1` on its own to build the tests without running them.
+With `IWN_ENABLE_S2N=1` the WebSocket TLS tests are additionally executed with
+`IWN_TEST_TLS=s2n`.
+
+To run the s2n-tls tests and check the HTTP server under Wine, set the path
+to the MinGW OpenSSL installation and run these commands from the project root.
+The last command starts the server in the foreground.
+
+```sh
+R=autark-cache/windows-s2n-debug
+export WINEPREFIX="$PWD/autark-cache/wine" WINEDEBUG=-all
+IWN_ENABLE_S2N=1 IWN_S2N_OPENSSL_DIR=/path/to/mingw-openssl \
+  IWNET_RUN_TESTS=1 BUILD_TYPE=Debug \
+  ./build.sh --toolchain=toolchains/windows-x86_64.autark -H "$R"
+(cd "$R/src/http/tests" && IWN_TEST_TLS=s2n wine ./server1.exe --ssl --port 9393)
+```
+
+In another terminal, check the response and the echoed body. Stop the server
+with Ctrl+C in the first terminal.
+
+```sh
+curl -kfsS --resolve localhost:9393:127.0.0.1 https://localhost:9393/
+curl -kfsS --resolve localhost:9393:127.0.0.1 -d 'hello' https://localhost:9393/echo
+```
+
+With `IWN_ENABLE_GRPC=1` the gRPC suite can also be run against the host Python
+servers through Wine (plaintext and TLS):
+
+```sh
+R=autark-cache/windows-x86_64
+GRPC_TEST_RUNNER=wine sh src/grpc/tests/tests.sh --bin-dir "$R/src/grpc/tests"
+GRPC_TEST_RUNNER=wine sh src/grpc/tests/tests.sh --bin-dir "$R/src/grpc/tests" --ssl
+```
+
+With `IWN_ENABLE_HTTP2=1` the HTTP/2 server transport can be checked manually
+under Wine using host `curl`:
+
+```sh
+(cd "$R/src/http/tests" && wine ./server1.exe --http2 --port 9393 &)
+curl --http2-prior-knowledge http://localhost:9393/
+# With --ssl: curl --http2 -k https://localhost:9393/
+```

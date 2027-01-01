@@ -41,6 +41,7 @@ struct pa {
   struct iwn_brssl_client_config *owned_client_config;
 
   bool is_client;
+  bool closing; ///< Graceful TLS close_notify shutdown in progress.
   unsigned char iobuf[BR_SSL_BUFSIZE_BIDI];
 };
 
@@ -119,8 +120,13 @@ IW_INLINE void _destroy(struct pa *a) {
   iwpool_destroy(a->pool);
 }
 
+static int64_t _shutdown_step(struct pa *a);
+
 static void _on_dispose(const struct iwn_poller_task *t) {
   struct pa *a = t->user_data;
+  pthread_mutex_lock(&a->mtx);
+  (void) _shutdown_step(a);
+  pthread_mutex_unlock(&a->mtx);
   if (a->on_dispose) {
     a->on_dispose((void*) a, a->b.user_data);
   }
@@ -145,6 +151,38 @@ static int _read_fd(struct pa *a, unsigned char *buf, size_t len) {
     }
     return (int) rlen;
   }
+}
+
+/// Flushes the pending BearSSL output including close_notify.
+/// Returns poll events needed to continue or -1 when the connection can be closed.
+static int64_t _shutdown_step(struct pa *a) {
+  br_ssl_engine_context *cc = a->eng;
+  if (!a->closing) {
+    a->closing = true;
+    br_ssl_engine_close(cc);
+  }
+  while (br_ssl_engine_current_state(cc) & BR_SSL_SENDREC) {
+    size_t len = 0;
+    unsigned char *buf = br_ssl_engine_sendrec_buf(cc, &len);
+    int wlen = _write_fd(a, buf, len);
+    if (wlen > 0) {
+      br_ssl_engine_sendrec_ack(cc, (size_t) wlen);
+      continue;
+    }
+    if (wlen < 0 && (errno == EWOULDBLOCK || errno == EAGAIN)) {
+      return IWN_POLLOUT;
+    }
+    return -1;
+  }
+  return -1;
+}
+
+static int64_t _begin_shutdown(struct pa *a) {
+  int64_t events = _shutdown_step(a);
+  if (events > 0) {
+    iwn_poller_set_timeout(a->b.poller, a->b.fd, IWN_TLS_SHUTDOWN_TIMEOUT_SEC);
+  }
+  return events;
 }
 
 static inline int64_t _next_poll(br_ssl_engine_context *cc) {
@@ -200,6 +238,10 @@ static int64_t _on_ready(const struct iwn_poller_task *t, uint32_t flags) {
     if (br_ssl_engine_current_state(cc) == BR_SSL_CLOSED) {
       goto finish;
     }
+    if (a->closing) {
+      nflags = _shutdown_step(a);
+      goto finish;
+    }
 
     write_done = !(br_ssl_engine_current_state(cc) & BR_SSL_SENDREC);
     while (br_ssl_engine_current_state(cc) & BR_SSL_SENDREC) {
@@ -240,6 +282,7 @@ static int64_t _on_ready(const struct iwn_poller_task *t, uint32_t flags) {
     while (br_ssl_engine_current_state(cc) & BR_SSL_SENDAPP) {
       int64_t n = a->on_event((void*) a, a->b.user_data, IWN_POLLOUT);
       if (n == -1) {
+        nflags = _begin_shutdown(a);
         goto finish;
       } else if (!(n & IWN_POLLOUT)) {
         break;
@@ -249,6 +292,7 @@ static int64_t _on_ready(const struct iwn_poller_task *t, uint32_t flags) {
     while (br_ssl_engine_current_state(cc) & BR_SSL_RECVAPP) {
       int64_t n = a->on_event((void*) a, a->b.user_data, IWN_POLLIN);
       if (n == -1) {
+        nflags = _begin_shutdown(a);
         goto finish;
       } else if (!(n & IWN_POLLIN)) {
         break;
@@ -774,6 +818,10 @@ static iwrc _client_adapter_create(const struct iwn_tls_client_poller_adapter_sp
   }
   a->pool = pool;
   a->is_client = true;
+#if defined(SO_NOSIGPIPE)
+  int one = 1;
+  iwn_socket_setsockopt(spec->fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
   a->b.fd = spec->fd;
   a->b.poller = spec->poller;
   a->b.read = _pa_read;

@@ -1,4 +1,5 @@
-
+// The HTTP tests compare echoed payloads byte for byte. For HTTP/2, reuse
+// the source immediately after response_end() to exercise deferred writes.
 #include "iwtests.h"
 #include "iwn_http_server.h"
 #include "iwn_tests_tls.h"
@@ -42,8 +43,12 @@ static bool _chunk_req_cb(struct iwn_http_req *req, bool *again) {
   } else {
     char *body = iwxstr_ptr(xstr);
     size_t body_len = iwxstr_size(xstr);
+    bool h2 = iwn_http_request_is_http2(req);
     iwn_http_response_body_set(req, body, body_len, 0);
     iwrc rc = iwn_http_response_end(req);
+    if (!rc && h2 && body_len) {
+      body[0] ^= 1;
+    }
     IW_TEST_ASSERT(rc == 0);
   }
   return true;

@@ -20,18 +20,25 @@
  * and the test fails. Applying/delivering the armed event itself is not asserted:
  * an always writable socket produces `IWN_POLLOUT` callbacks for other reasons too,
  * while the recorded request is exactly what the dropped-`arm()` defect breaks.
+ *
+ * A socket pair also checks that the s2n receiver sees EOF only after the
+ * selected client adapter sends close_notify. A transport-only close must fail.
  */
 
 #include "iwtests.h"
 #include "iwn_http_server.h"
+#include "iwn_poller.h"
+#include "iwn_tls.h"
 #include "iwn_tls_poller_adapter.h"
 #include "iwn_tests_tls.h"
 
+#include <iowow/basedefs.h>
 #include <iowow/iwlog.h>
 
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -200,9 +207,75 @@ finish:
   }
 }
 
+#ifdef IWN_ENABLE_S2N
+
+static int64_t _close_client(struct iwn_poller_adapter *pa, void *data, uint32_t events) {
+  if (*(bool*) data) {
+    shutdown(pa->fd, SHUT_WR);
+  }
+  return -1;
+}
+
+static int64_t _read_close(struct iwn_poller_adapter *pa, void *data, uint32_t events) {
+  if (!(events & IWN_POLLIN)) {
+    return IWN_POLLIN;
+  }
+  uint8_t c;
+  ssize_t n = pa->read(pa, &c, 1);
+  if (n < 0 && errno == EAGAIN) {
+    return IWN_POLLIN;
+  }
+  *(int*) data = n < 0 ? errno : n;
+  return -1;
+}
+
+static void _check_shutdown(bool abrupt) {
+  struct iwn_poller *p = 0;
+  int pair[2] = { -1, -1 };
+  int result = -1;
+  iwrc rc;
+  RCC(rc, finish, iwn_poller_create(1, 1, &p));
+  RCN(finish, socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+  RCN(finish, fcntl(pair[0], F_SETFL, O_NONBLOCK));
+  RCN(finish, fcntl(pair[1], F_SETFL, O_NONBLOCK));
+  RCC(rc, finish, iwn_tls_server_poller_adapter(&(struct iwn_tls_server_poller_adapter_spec) {
+    .poller = p, .fd = pair[0], .events = IWN_POLLIN, .timeout_sec = 3,
+    .tls_impl = IWN_TLS_IMPL_S2N, .on_event = _read_close, .user_data = &result,
+    .certs = "./server-ecdsacert.pem", .certs_len = -1,
+    .private_key = "./server-eckey.pem", .private_key_len = -1,
+  }));
+  pair[0] = -1;
+  RCC(rc, finish, iwn_tls_client_poller_adapter(&(struct iwn_tls_client_poller_adapter_spec) {
+    .poller = p, .fd = pair[1], .events = IWN_POLLOUT, .timeout_sec = 3,
+    .tls_impl = iwn_test_tls_impl(), .on_event = _close_client, .user_data = &abrupt,
+  }));
+  pair[1] = -1;
+  iwn_poller_poll(p);
+
+finish:
+  iwn_poller_destroy(&p);
+  for (int i = 0; i < 2; ++i) {
+    if (pair[i] >= 0) {
+      close(pair[i]);
+    }
+  }
+  IW_TEST_ASSERT_EQUAL(rc, 0);
+  IW_TEST_ASSERT_EQUAL(result, abrupt ? ECONNRESET : 0);
+}
+
+static void test_tls_shutdown(void) {
+  _check_shutdown(false);
+  _check_shutdown(true);
+}
+
+#endif
+
 int main(int argc, char *argv[]) {
   static const struct iw_test_case cases[] = {
     IW_TEST_CASE(test_adapter_arm_from_callback),
+#ifdef IWN_ENABLE_S2N
+    IW_TEST_CASE(test_tls_shutdown),
+#endif
   };
   iwlog_init();
   return iw_test_run(argc, argv, IW_TEST_SUITE("tls_arm", cases, 0, 0));

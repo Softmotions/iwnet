@@ -50,8 +50,8 @@ if { ${IWNET_RUN_TESTS}
   if { ${IWN_ENABLE_S2N}
     run {
       always
-      shell { IWN_TEST_TLS=s2n ./ws_client_test2 }
-      consumes { ws_server1 ws_client_test2 }
+      shell { IWN_TEST_TLS=s2n ${TEST_RUNNER} ^{./ws_client_test2 ${TEST_EXE}} }
+      consumes { ^{ws_server1 ${TEST_EXE}} ^{ws_client_test2 ${TEST_EXE}} }
     }
   }
 
@@ -65,7 +65,7 @@ if { ${IWNET_RUN_TESTS}
   if { ${IWN_ENABLE_S2N}
     run {
       always
-      shell { IWN_TEST_TLS=s2n ./ws_client_test4 -- --ssl }
+      shell { IWN_TEST_TLS=s2n ${TEST_RUNNER} ^{./ws_client_test4 ${TEST_EXE}} -- --ssl }
       consumes { ^{ws_server1 ${TEST_EXE}} ^{ws_client_test4 ${TEST_EXE}} }
     }
   }

@@ -13,7 +13,7 @@ protobuf stubs. The module is experimental at this time and needs more testing.
 - Low level gRPC server with request dispatch by service path
 - TLS with ALPN
 - Plaintext HTTP/2 connections
-- UNIX domain sockets
+- UNIX domain sockets (Unix hosts only; `grpc+socket://` is not supported on Windows)
 - gRPC message compression negotiation
 - gRPC status and error handling
 - Asynchronous operation using `iwn_poller`
@@ -44,6 +44,9 @@ grpc+socket:///path/to/socket
 `iwn_grpc_server_spec::ssl`.
 
 The client uses ports `443` and `80` by default. The server listens on port `50051` by default.
+
+Windows (MinGW-w64) builds support TCP connections (`grpc://` and `grpc+plaintext://`)
+with BearSSL TLS; `grpc+socket://` returns `IW_ERROR_NOT_IMPLEMENTED` on Windows.
 
 ## Client
 

@@ -1,6 +1,7 @@
 #include "iwnet.h"
 #include "iwn_s2n_poller_adapter.h"
 #include "iwn_tls_config.h"
+#include "iwn_socket.h"
 
 #include <s2n.h>
 
@@ -27,6 +28,8 @@ struct pa {
   pthread_mutex_t mtx;
   bool negotiated;
   bool closed;
+  bool closing;       ///< Graceful TLS close_notify shutdown in progress.
+  bool custom_send;   ///< POSIX send callback replaced for shutdown (MSG_NOSIGNAL).
   bool need_read;     ///< Deliver `IWN_POLLIN` right after the handshake.
   bool write_pending; ///< s2n has buffered TLS records which are not flushed yet.
 };
@@ -62,9 +65,66 @@ IW_INLINE bool _is_blocked(void) {
   return ret;
 }
 
+#ifdef _WIN32
+
+static int _socket_recv_cb(void *ctx, uint8_t *buf, uint32_t len) {
+  struct pa *a = ctx;
+  ssize_t ret = iwn_socket_recv(a->b.fd, buf, len, 0);
+  return ret < 0 ? -1 : (int) ret;
+}
+
+#endif
+
+static int _socket_send_cb(void *ctx, const uint8_t *buf, uint32_t len) {
+  struct pa *a = ctx;
+  ssize_t ret = iwn_socket_send(a->b.fd, buf, len, IWN_MSG_NOSIGNAL);
+  return ret < 0 ? -1 : (int) ret;
+}
+
+/// Attaches the socket to an s2n connection. Windows builds of s2n-tls do not
+/// provide built-in socket I/O, so the socket is bound through custom callbacks.
+static int _connection_set_fd(struct pa *a, iwn_fd_t fd) {
+#ifdef _WIN32
+  if (  s2n_connection_set_recv_cb(a->conn, _socket_recv_cb) != S2N_SUCCESS
+     || s2n_connection_set_send_cb(a->conn, _socket_send_cb) != S2N_SUCCESS
+     || s2n_connection_set_recv_ctx(a->conn, a) != S2N_SUCCESS
+     || s2n_connection_set_send_ctx(a->conn, a) != S2N_SUCCESS) {
+    return S2N_FAILURE;
+  }
+  a->custom_send = true;
+  (void) fd;
+  return S2N_SUCCESS;
+#else
+  return s2n_connection_set_fd(a->conn, (int) fd);
+#endif
+}
+
+#ifndef _WIN32
+
+/// s2n's built-in socket sender uses write() which can raise SIGPIPE when the
+/// peer has already closed. Switch to the MSG_NOSIGNAL sender before shutdown.
+static bool _prepare_shutdown_send(struct pa *a) {
+  if (a->custom_send) {
+    return true;
+  }
+  if (  s2n_connection_set_send_cb(a->conn, _socket_send_cb) != S2N_SUCCESS
+     || s2n_connection_set_send_ctx(a->conn, a) != S2N_SUCCESS) {
+    s2n_errno = S2N_ERR_T_OK;
+    return false;
+  }
+  a->custom_send = true;
+  return true;
+}
+
+#endif
+
 static char* _read_file(struct iwpool *pool, const char *path) {
   char *ret = 0;
+#ifdef _WIN32
+  int fd = open(path, O_RDONLY | O_BINARY);
+#else
   int fd = open(path, O_RDONLY);
+#endif
   if (fd < 0) {
     return 0;
   }
@@ -121,15 +181,23 @@ IW_INLINE void _destroy(struct pa *a) {
   }
 }
 
+static int64_t _shutdown_step(struct pa *a);
+
 static void _on_dispose(const struct iwn_poller_task *t) {
   struct pa *a = t->user_data;
+  pthread_mutex_lock(&a->mtx);
+  if (!a->closed) {
+    (void) _shutdown_step(a);
+    a->closed = true;
+  }
+  pthread_mutex_unlock(&a->mtx);
   if (a->on_dispose) {
     a->on_dispose((void*) a, a->b.user_data);
   }
   _destroy(a);
 }
 
-static ssize_t _read(struct iwn_poller_adapter *pa, uint8_t *data, size_t len) {
+static ssize_t _adapter_read(struct iwn_poller_adapter *pa, uint8_t *data, size_t len) {
   struct pa *a = (void*) pa;
   if (!a->negotiated || a->closed) {
     errno = EAGAIN;
@@ -140,6 +208,10 @@ static ssize_t _read(struct iwn_poller_adapter *pa, uint8_t *data, size_t len) {
   if (ret < 0) {
     if (_is_blocked()) {
       errno = EAGAIN;
+    } else if (s2n_error_get_type(s2n_errno) == S2N_ERR_T_CLOSED) {
+      // s2n_recv returns 0 for close_notify. A bare transport EOF is an error.
+      s2n_errno = S2N_ERR_T_OK;
+      errno = ECONNRESET;
     } else {
       _error("read");
       errno = EIO;
@@ -149,9 +221,13 @@ static ssize_t _read(struct iwn_poller_adapter *pa, uint8_t *data, size_t len) {
   return ret;
 }
 
-static ssize_t _write(struct iwn_poller_adapter *pa, const uint8_t *data, size_t len) {
+static ssize_t _adapter_write(struct iwn_poller_adapter *pa, const uint8_t *data, size_t len) {
   struct pa *a = (void*) pa;
-  if (!a->negotiated || a->closed) {
+  if (a->closing || a->closed) {
+    errno = EPIPE;
+    return -1;
+  }
+  if (!a->negotiated) {
     errno = EAGAIN;
     return -1;
   }
@@ -161,6 +237,9 @@ static ssize_t _write(struct iwn_poller_adapter *pa, const uint8_t *data, size_t
     if (_is_blocked()) {
       a->write_pending = blocked == S2N_BLOCKED_ON_WRITE;
       errno = EAGAIN;
+    } else if (s2n_error_get_type(s2n_errno) == S2N_ERR_T_CLOSED) {
+      s2n_errno = S2N_ERR_T_OK;
+      errno = EPIPE;
     } else {
       _error("write");
       errno = EIO;
@@ -194,6 +273,43 @@ static const char* _get_protocol_name(struct iwn_poller_adapter *pa) {
   return s2n_get_application_protocol(a->conn);
 }
 
+/// Flushes the pending s2n output including close_notify.
+/// Returns poll events needed to continue or -1 when the connection can be closed.
+static int64_t _shutdown_step(struct pa *a) {
+  if (!a->conn || !a->negotiated) {
+    a->closed = true;
+    return -1;
+  }
+#ifndef _WIN32
+  if (!_prepare_shutdown_send(a)) {
+    a->closed = true;
+    return -1;
+  }
+#endif
+  s2n_blocked_status blocked = S2N_NOT_BLOCKED;
+  if (s2n_shutdown_send(a->conn, &blocked) == S2N_SUCCESS) {
+    s2n_errno = S2N_ERR_T_OK;
+    a->closed = true;
+    return -1;
+  }
+  if (_is_blocked()) {
+    return blocked == S2N_BLOCKED_ON_WRITE ? IWN_POLLOUT : IWN_POLLIN;
+  }
+  s2n_errno = S2N_ERR_T_OK;
+  a->closed = true;
+  return -1;
+}
+
+static int64_t _begin_shutdown(struct pa *a) {
+  a->closing = true;
+  a->write_pending = false;
+  int64_t events = _shutdown_step(a);
+  if (events > 0) {
+    iwn_poller_set_timeout(a->b.poller, a->b.fd, IWN_TLS_SHUTDOWN_TIMEOUT_SEC);
+  }
+  return events;
+}
+
 /// Returns poll events needed to make progress when TLS layer waits for I/O,
 /// or `-1` on error.
 static int64_t _next_poll(struct pa *a) {
@@ -217,12 +333,19 @@ static int64_t _on_ready(const struct iwn_poller_task *t, uint32_t flags) {
   if (a->closed) {
     goto finish;
   }
+  if (a->closing) {
+    nflags = _shutdown_step(a);
+    goto finish;
+  }
 
   if (!a->negotiated) {
     s2n_blocked_status blocked = S2N_NOT_BLOCKED;
     if (s2n_negotiate(a->conn, &blocked) != S2N_SUCCESS) {
       if (_is_blocked()) {
         nflags = blocked == S2N_BLOCKED_ON_WRITE ? IWN_POLLOUT : IWN_POLLIN;
+      } else if (s2n_error_get_type(s2n_errno) == S2N_ERR_T_CLOSED) {
+        s2n_errno = S2N_ERR_T_OK;
+        a->closed = true;
       } else {
         _error("handshake");
         a->closed = true;
@@ -240,7 +363,7 @@ static int64_t _on_ready(const struct iwn_poller_task *t, uint32_t flags) {
   if (flags & IWN_POLLOUT) {
     int64_t n = a->on_event((void*) a, a->b.user_data, IWN_POLLOUT);
     if (n == -1) {
-      a->closed = true;
+      nflags = _begin_shutdown(a);
       goto finish;
     }
     requested |= n;
@@ -253,7 +376,7 @@ static int64_t _on_ready(const struct iwn_poller_task *t, uint32_t flags) {
   while (deliver_read && !a->closed) {
     int64_t n = a->on_event((void*) a, a->b.user_data, IWN_POLLIN);
     if (n == -1) {
-      a->closed = true;
+      nflags = _begin_shutdown(a);
       goto finish;
     }
     requested |= n;
@@ -271,7 +394,7 @@ static int64_t _on_ready(const struct iwn_poller_task *t, uint32_t flags) {
   if (!write_delivered && !a->closed) {
     int64_t n = a->on_event((void*) a, a->b.user_data, IWN_POLLOUT);
     if (n == -1) {
-      a->closed = true;
+      nflags = _begin_shutdown(a);
       goto finish;
     }
     requested |= n;
@@ -290,8 +413,8 @@ finish:
 }
 
 static iwrc _adapter_init(struct pa *a) {
-  a->b.read = _read;
-  a->b.write = _write;
+  a->b.read = _adapter_read;
+  a->b.write = _adapter_write;
   a->b.arm = _arm;
   a->b.get_protocol_name = _get_protocol_name;
   a->b.has_pending_write_bytes = _has_pending_write_bytes;
@@ -434,6 +557,12 @@ static iwrc _server_adapter_create(const struct iwn_tls_server_poller_adapter_sp
     return iwrc_set_errno(IW_ERROR_ALLOC, errno);
   }
   a->pool = pool;
+#if defined(SO_NOSIGPIPE)
+  {
+    int one = 1;
+    iwn_socket_setsockopt(spec->fd, SOL_SOCKET, SO_NOSIGPIPE, &one, (iwn_socklen_t) sizeof(one));
+  }
+#endif
   a->b.fd = spec->fd;
   a->b.poller = spec->poller;
   a->b.user_data = spec->user_data;
@@ -465,7 +594,7 @@ static iwrc _server_adapter_start(
   // Never block the poller thread on error blinding delays
   if (  s2n_connection_set_blinding(a->conn, S2N_SELF_SERVICE_BLINDING) != S2N_SUCCESS
      || s2n_connection_set_config(a->conn, config) != S2N_SUCCESS
-     || s2n_connection_set_fd(a->conn, spec->fd) != S2N_SUCCESS) {
+     || _connection_set_fd(a, spec->fd) != S2N_SUCCESS) {
     _error("connection setup");
     return IWN_TLS_ERROR_HANDSHAKE;
   }
@@ -650,6 +779,12 @@ static iwrc _client_adapter_create(const struct iwn_tls_client_poller_adapter_sp
     return iwrc_set_errno(IW_ERROR_ALLOC, errno);
   }
   a->pool = pool;
+#if defined(SO_NOSIGPIPE)
+  {
+    int one = 1;
+    iwn_socket_setsockopt(spec->fd, SOL_SOCKET, SO_NOSIGPIPE, &one, (iwn_socklen_t) sizeof(one));
+  }
+#endif
   a->b.fd = spec->fd;
   a->b.poller = spec->poller;
   a->b.user_data = spec->user_data;
@@ -680,7 +815,7 @@ static iwrc _client_adapter_start(
   }
   if (  s2n_connection_set_blinding(a->conn, S2N_SELF_SERVICE_BLINDING) != S2N_SUCCESS
      || s2n_connection_set_config(a->conn, config) != S2N_SUCCESS
-     || s2n_connection_set_fd(a->conn, spec->fd) != S2N_SUCCESS) {
+     || _connection_set_fd(a, spec->fd) != S2N_SUCCESS) {
     _error("connection setup");
     return IWN_TLS_ERROR_HANDSHAKE;
   }

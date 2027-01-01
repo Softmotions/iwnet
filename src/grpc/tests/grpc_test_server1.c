@@ -1,7 +1,8 @@
 /*
  * gRPC server <-> client integration test.
  *
- * A gRPC server and client run in the same process over a UNIX domain socket.
+ * The server and client share a process. TLS and Windows use loopback TCP.
+ * Plaintext on Unix uses a Unix domain socket.
  * The suite starts one poller, server and client, then runs one test case per
  * gRPC mode:
  *   - unary
@@ -19,6 +20,8 @@
 #include "iwn_grpc_client.h"
 #include "iwn_grpc_server.h"
 #include "iwn_poller.h"
+#include "iwn_tests_tls.h"
+#include "utils/iwn_socket.h"
 
 #include <iowow/iwlog.h>
 
@@ -43,6 +46,7 @@ struct _fixture {
 };
 
 static struct _fixture _fx;
+static bool _use_ssl;
 
 /// Per-request server state for client streaming.
 struct _srv_req_data {
@@ -383,15 +387,56 @@ static void test_unknown_path(void) {
 //                                Fixture                                  //
 ///////////////////////////////////////////////////////////////////////////
 
+static uint16_t _pick_free_port(void) {
+  iwn_socket_global_init();
+  iwn_fd_t fd = iwn_socket_new(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (fd < 0) {
+    return 0;
+  }
+  struct sockaddr_in sa = {
+    .sin_family = AF_INET,
+    .sin_addr.s_addr = htonl(INADDR_LOOPBACK),
+    .sin_port = 0,
+  };
+  uint16_t port = 0;
+  if (iwn_socket_bind(fd, (struct sockaddr*) &sa, sizeof(sa)) == 0) {
+    iwn_socklen_t slen = sizeof(sa);
+    if (iwn_socket_getsockname(fd, (struct sockaddr*) &sa, &slen) == 0) {
+      port = ntohs(sa.sin_port);
+    }
+  }
+  iwn_socket_close(fd);
+  return port;
+}
+
 static iwrc _fixture_start(void) {
   iwrc rc = 0;
   char url[300];
 
+#if defined(_WIN32)
+  uint16_t port = _pick_free_port();
+  if (!port) {
+    return IW_ERROR_FAIL;
+  }
+  _fx.sock_path[0] = '\0';
+  snprintf(url, sizeof(url), _use_ssl ? "grpc://127.0.0.1:%u" : "grpc+plaintext://127.0.0.1:%u",
+           (unsigned) port);
+#else
   signal(SIGPIPE, SIG_IGN);
-  mkdir("/tmp/pi", 0700);
-  snprintf(_fx.sock_path, sizeof(_fx.sock_path), "/tmp/pi/iwn_grpc_test_%d.sock", (int) getpid());
-  unlink(_fx.sock_path);
-  snprintf(url, sizeof(url), "grpc+socket://%s", _fx.sock_path);
+  if (_use_ssl) {
+    uint16_t port = _pick_free_port();
+    if (!port) {
+      return IW_ERROR_FAIL;
+    }
+    _fx.sock_path[0] = '\0';
+    snprintf(url, sizeof(url), "grpc://127.0.0.1:%u", (unsigned) port);
+  } else {
+    mkdir("/tmp/pi", 0700);
+    snprintf(_fx.sock_path, sizeof(_fx.sock_path), "/tmp/pi/iwn_grpc_test_%d.sock", (int) getpid());
+    unlink(_fx.sock_path);
+    snprintf(url, sizeof(url), "grpc+socket://%s", _fx.sock_path);
+  }
+#endif
 
   RCC(rc, finish, iwn_grpc_init());
   RCC(rc, finish, iwn_poller_create(2, 1, &_fx.poller));
@@ -404,12 +449,19 @@ static iwrc _fixture_start(void) {
     .on_request_end = _srv_on_request_end,
     .on_request_destroy = _srv_on_request_destroy,
   };
-  RCC(rc, finish, iwn_grpc_server_open(&sspec, &_fx.server));
-
   struct iwn_grpc_client_spec cspec = {
     .url = url,
     .poller = _fx.poller,
   };
+  if (_use_ssl) {
+    sspec.ssl.certs = "./grpc-server-cert.pem";
+    sspec.ssl.private_key = "./grpc-server-key.pem";
+    sspec.ssl.certs_len = -1;
+    sspec.ssl.private_key_len = -1;
+    sspec.ssl.tls_impl = iwn_test_tls_impl();
+    cspec.ssl.tls_impl = iwn_test_tls_impl();
+  }
+  RCC(rc, finish, iwn_grpc_server_open(&sspec, &_fx.server));
   RCC(rc, finish, iwn_grpc_client_open(&cspec, &_fx.client));
   RCC(rc, finish, iwn_poller_poll_in_thread(_fx.poller, "grpc-test", &_fx.poll_thread));
 
@@ -431,13 +483,20 @@ static void _fixture_stop(void) {
     }
     iwn_poller_destroy(&_fx.poller);
   }
+#if !defined(_WIN32)
   if (_fx.sock_path[0]) {
     unlink(_fx.sock_path);
   }
+#endif
   memset(&_fx, 0, sizeof(_fx));
 }
 
 static int _suite_init(void) {
+  for (int i = 0; i < iw_test_argc; ++i) {
+    if (strcmp(iw_test_argv[i], "--ssl") == 0) {
+      _use_ssl = true;
+    }
+  }
   iwrc rc = _fixture_start();
   if (rc) {
     iwlog_ecode_error3(rc);

@@ -1,6 +1,18 @@
+// Verify the unary reply and check the Linux SYN retry limit on the live client socket.
 #include "grpc_tests.h"
 
+#ifdef __linux__
+#include <netinet/tcp.h>
+#include "utils/iwn_socket.h"
+#endif
+
 static void _req_on_message1(struct iwn_grpc_req_message *msg, bool *cont) {
+#if defined(__linux__) && defined(TCP_SYNCNT)
+  int retries = 0;
+  iwn_socklen_t len = sizeof(retries);
+  IW_TEST_ASSERT_EQUAL(iwn_socket_getsockopt(msg->ctx.client_ctx.pa->fd, IPPROTO_TCP, TCP_SYNCNT, &retries, &len), 0);
+  IW_TEST_ASSERT_EQUAL(retries, 2);
+#endif
   iw_stepbox_on(&sbox[0], STEP_REQ_ON_MESSAGE, 1);
   struct _req_test_ctx *tctx = msg->ctx.spec.user_data;
   IW_TEST_ASSERT_FATAL(iwn_vals_add_val(tctx->pool, &tctx->vals, &msg->msg, true));
@@ -8,8 +20,8 @@ static void _req_on_message1(struct iwn_grpc_req_message *msg, bool *cont) {
   char buf[255];
   iwbin2hex(buf, sizeof(buf), (void*) msg->msg.buf, msg->msg.len);
   IW_TEST_ASSERT(strcmp(
-               "0a2e31623336626565342d653564342d343035372d613964352d6130613334336161333663613a20416e746f6e2023311001",
-               buf) == 0);
+                   "0a2e31623336626565342d653564342d343035372d613964352d6130613334336161333663613a20416e746f6e2023311001",
+                   buf) == 0);
 }
 
 static iwrc _run_tests(void) {

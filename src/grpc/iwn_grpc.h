@@ -42,11 +42,12 @@ typedef enum {
   GRPC_ERROR_H2_STREAM_CLOSED,     ///< HTTP2 Stream closed. (GRPC_ERROR_H2_STREAM_CLOSED)
   GRPC_ERROR_H2_GOAWAY,            ///< HTTP2 Go away (GRPC_ERROR_H2_GOAWAY)
   GRPC_ERROR_H2_CANCEL,            ///< HTTP2 Cancel (GRPC_ERROR_H2_CANCEL)
-  GRPC_ERROR_H2_TIMEOUT,            ///< HTTP2 Timeout getting data or settings (GRPC_ERROR_H2_TIMEOUT)            
+  GRPC_ERROR_H2_TIMEOUT,           ///< HTTP2 Timeout getting data or settings (GRPC_ERROR_H2_TIMEOUT)
 
   _GRPC_ERROR_END,
 } iwn_grpc_ecode_e;
 
-IW_EXTERN_C_END;
+/// Initializes the gRPC module and registers its error codes.
+IW_EXPORT iwrc iwn_grpc_init(void);
 
-iwrc iwn_grpc_init(void);
+IW_EXTERN_C_END;

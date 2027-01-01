@@ -7,21 +7,25 @@ New records are on the top.
 - The Windows poller backend uses `WSAPoll` and supports sockets and timeout tasks
   only; plain pipe/file handles cannot be polled. `iwn_proc` therefore uses
   dedicated I/O threads instead of poller pipe descriptors.
-- `socket://` listeners (HTTP server, websocket client) return
-  `IW_ERROR_NOT_IMPLEMENTED` on Windows.
+- `socket://` listeners (HTTP server, websocket client) and `grpc+socket://`
+  gRPC URLs return `IW_ERROR_NOT_IMPLEMENTED` on Windows. gRPC over TCP
+  (`grpc://`, `grpc+plaintext://`) is supported.
 
-## Windows: optional transports are not ported
+## Windows: HTTP shell scenarios remain Unix-only
 
-- The s2n-tls backend, HTTP/2 server transport and gRPC client/server (`libhive`)
-  are not ported or verified on Windows. Keep `IWN_ENABLE_S2N`,
-  `IWN_ENABLE_HTTP2` and `IWN_ENABLE_GRPC` disabled for Windows builds.
-
-## Windows: remaining integration coverage
-
-- The Windows Autark runner covers the portable C suites. The HTTP server and
-  proxy shell scenarios, Valgrind checks, Unix socket tests, `poller_pipe_test1`,
-  `poller_proc_test2` and `tls_arm1` still require Unix. In particular, the
-  process group tests use a POSIX shell and do not exercise Windows Job Objects.
+- HTTP/2 server transport (`IWN_ENABLE_HTTP2=1`) and gRPC client/server
+  (`IWN_ENABLE_GRPC=1`) are ported to Windows via the MinGW-w64 `libhive`
+  port and verified under Wine (plaintext and TLS, client and server).
+- AWS s2n-tls (`IWN_ENABLE_S2N=1`) is ported to Windows/MinGW-w64 with a custom
+  socket I/O adapter and verified under Wine (WebSocket TLS and HTTP server). It
+  requires a MinGW OpenSSL static `libcrypto.a` supplied via
+  `IWN_S2N_OPENSSL_DIR`.
+- The Windows Autark runner covers the portable C suites, WebSocket s2n TLS and
+  gRPC tests through Wine (`GRPC_TEST_RUNNER`). The HTTP server/proxy/HTTP2
+  curl shell scenarios, Valgrind checks, Unix socket tests,
+  `poller_pipe_test1`, `poller_proc_test2` and `tls_arm1` still require Unix.
+  In particular, the process group tests use a POSIX shell and do not exercise
+  Windows Job Objects.
 
 ## Autark cache keeps objects from a previous build configuration
 

@@ -168,7 +168,6 @@ static void _req_on_destroy(const struct iwn_grpc_req_ctx *rctx) {
 }
 
 static void _req_on_closed(const struct iwn_grpc_req_ctx *rctx) {
-  struct _req_test_ctx *tctx = rctx->spec.user_data;
   iw_stepbox_on(&sbox[0], STEP_REQ_ON_CLOSED, 1);
   // Request closed now terminate grpc client session
   bool ret = iwn_grpc_client_close(rctx->client_ctx.client);
@@ -209,11 +208,13 @@ finish:
 }
 
 static void _signals_setup(void) {
+#if !defined(_WIN32)
   signal(SIGPIPE, SIG_IGN);
   signal(SIGHUP, SIG_IGN);
   signal(SIGALRM, SIG_IGN);
   signal(SIGUSR1, SIG_IGN);
   signal(SIGUSR2, SIG_IGN);
+#endif
   if (signal(SIGTERM, _on_signal) == SIG_ERR) {
     _exit(EXIT_FAILURE);
   }

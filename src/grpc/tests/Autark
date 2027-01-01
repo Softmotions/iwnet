@@ -18,9 +18,9 @@ foreach {
   OBJ
   ${CC_OBJS}
   run {
-    exec { ${CC} ${OBJ} ${LDFLAGS_TEST} -o %{${OBJ}} }
+    exec { ${CC} ${OBJ} ${LDFLAGS_TEST} -o ^{%{${OBJ}} ${TEST_EXE}} }
     consumes { ${LIBIWNET_A} ${OBJ} }
-    produces { %{${OBJ}} }
+    produces { ^{%{${OBJ}} ${TEST_EXE}} }
   }
 }
 
@@ -48,10 +48,15 @@ if { ${IWNET_RUN_TESTS}
 
   run {
     always
-    shell { ./tests.sh }
-    shell { ./tests.sh --ssl }
-    if { ${IWN_ENABLE_S2N}
-      shell { IWN_TEST_TLS=s2n ./tests.sh --ssl }
+    if { defined { SYSTEM_WINDOWS }
+      shell { ^{GRPC_TEST_RUNNER= ${TEST_RUNNER}} ./tests.sh }
+      shell { ^{GRPC_TEST_RUNNER= ${TEST_RUNNER}} ./tests.sh --ssl }
+    } else {
+      shell { ./tests.sh }
+      shell { ./tests.sh --ssl }
+      if { ${IWN_ENABLE_S2N}
+        shell { IWN_TEST_TLS=s2n ./tests.sh --ssl }
+      }
     }
   }
 }

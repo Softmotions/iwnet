@@ -13,19 +13,20 @@ usage() {
   cat <<EOF
 Usage: $0 [--port PORT] [--bin-dir DIR] [--ssl]
 
-Runs the iwnet gRPC client test suite. Starts the Python test server,
-runs grpc_test_client{1,2,3,7} against it, then runs grpc_test_client{4,5,6}
-against grpc_mock.py and shuts all servers down on exit.
+Runs the in-process server and flow-control tests, then runs clients 1, 2, 3
+and 7 against the Python server. Plaintext runs also test clients 4, 5, 6
+and 8 against grpc_mock.py.
 
 Options:
   --port, -p PORT   Port used by the server and clients (default: 50051).
-  --bin-dir DIR     Directory containing grpc_test_client{1..7} binaries.
+  --bin-dir DIR     Directory containing the gRPC test binaries.
   --ssl             Run clients and server in TLS mode.
   -h, --help        Show this help.
 
 Environment:
   GRPC_TEST_PORT     Default port (overridden by --port).
   GRPC_TEST_BIN_DIR  Directory with test binaries (overridden by --bin-dir).
+  GRPC_TEST_RUNNER   Optional command used to run test binaries (for example wine).
   PYTHON             Python interpreter used to run the server.
 EOF
 }
@@ -92,7 +93,7 @@ ROOT_DIR="$(find_root "$SCRIPT_DIR" || true)"
 
 if [ -z "$BIN_DIR" ]; then
   for _dir in "$PWD" "$SCRIPT_DIR" "${ROOT_DIR:+$ROOT_DIR/autark-cache/src/grpc/tests}"; do
-    if [ -x "$_dir/grpc_test_client1" ]; then
+    if [ -x "$_dir/grpc_test_client1" ] || [ -f "$_dir/grpc_test_client1.exe" ]; then
       BIN_DIR="$_dir"
       break
     fi
@@ -102,29 +103,47 @@ fi
 if [ -z "$BIN_DIR" ]; then
   echo "Cannot locate gRPC test binaries." >&2
   echo "Build the tests first, for example:" >&2
-  echo "  ENABLE_GRPC=1 IWNET_BUILD_TESTS=1 ./build.sh" >&2
+  echo "  IWN_ENABLE_GRPC=1 IWNET_BUILD_TESTS=1 ./build.sh" >&2
   echo "or pass --bin-dir." >&2
   exit 1
 fi
 
 BIN_DIR="$(cd "$BIN_DIR" && pwd)"
+RUNNER="${GRPC_TEST_RUNNER:-}"
 
-for _bin in grpc_test_client1 grpc_test_client2 grpc_test_client3 grpc_test_client4 grpc_test_client5 grpc_test_client6 grpc_test_client7; do
-  if [ ! -x "$BIN_DIR/$_bin" ]; then
+find_bin() {
+  _name="$1"
+  for _cand in "$BIN_DIR/$_name" "$BIN_DIR/$_name.exe"; do
+    if [ -x "$_cand" ] || [ -f "$_cand" ]; then
+      printf '%s\n' "$_cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
+run_bin() {
+  _path="$1"
+  shift
+  if [ -n "$RUNNER" ]; then
+    $RUNNER "$_path" "$@"
+  else
+    "$_path" "$@"
+  fi
+}
+
+CLIENTS="grpc_test_client1 grpc_test_client2 grpc_test_client3 grpc_test_client7"
+MOCK_CLIENTS=""
+if [ "$USE_SSL" -eq 0 ]; then
+  MOCK_CLIENTS="grpc_test_client4 grpc_test_client5 grpc_test_client6 grpc_test_client8"
+fi
+
+for _bin in grpc_test_server1 grpc_test_flowcontrol $CLIENTS $MOCK_CLIENTS; do
+  if ! find_bin "$_bin" >/dev/null; then
     echo "Missing test binary: $BIN_DIR/$_bin" >&2
     exit 1
   fi
 done
-
-if [ -x "$BIN_DIR/grpc_test_server1" ]; then
-  echo "Running grpc_test_server1 (in-process server)..."
-  "$BIN_DIR/grpc_test_server1"
-fi
-
-if [ -x "$BIN_DIR/grpc_test_flowcontrol" ]; then
-  echo "Running grpc_test_flowcontrol (client flow control)..."
-  "$BIN_DIR/grpc_test_flowcontrol"
-fi
 
 if [ -f "$SCRIPT_DIR/grpc_test_server1.py" ]; then
   SERVER_DIR="$SCRIPT_DIR"
@@ -147,6 +166,16 @@ if [ "$USE_SSL" -eq 1 ]; then
     fi
   done
 fi
+
+echo "Running grpc_test_server1 (in-process server)..."
+run_bin "$(find_bin grpc_test_server1)"
+if [ "$USE_SSL" -eq 1 ]; then
+  echo "Running grpc_test_server1 --ssl (in-process TLS server)..."
+  ( cd "$SERVER_DIR" && run_bin "$(find_bin grpc_test_server1)" -- --ssl )
+fi
+
+echo "Running grpc_test_flowcontrol (client flow control)..."
+run_bin "$(find_bin grpc_test_flowcontrol)"
 
 SERVER_PID=""
 MOCK_PID=""
@@ -263,7 +292,8 @@ run_mock_test() {
   shift 2
   echo "Running $_bin (mock)..."
   start_mock "$_port" "$@"
-  "$BIN_DIR/$_bin" -- --port "$_port"
+  _path="$(find_bin "$_bin")"
+  run_bin "$_path" -- --port "$_port"
   stop_mock
 }
 
@@ -302,10 +332,11 @@ if ! kill -0 "$SERVER_PID" 2>/dev/null; then
   exit 1
 fi
 
-for _bin in grpc_test_client1 grpc_test_client2 grpc_test_client3 grpc_test_client7; do
+for _bin in $CLIENTS; do
   echo "Running $_bin..."
   # Everything after `--` is passed to the test executable by the iwtests harness.
-  "$BIN_DIR/$_bin" -- $CLIENT_ARGS
+  _path="$(find_bin "$_bin")"
+  run_bin "$_path" -- $CLIENT_ARGS
 done
 
 if [ "$USE_SSL" -eq 0 ]; then

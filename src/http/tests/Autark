@@ -24,9 +24,18 @@ foreach {
   }
 }
 
+if { defined { SYSTEM_WINDOWS }
+  run {
+    shell { cp SS{*.pem} CC{} }
+  }
+}
+
 if { and { ${IWNET_RUN_TESTS} defined { SYSTEM_WINDOWS } }
   run {
     always
+    # server1.exe --ssl needs both files even in builds without HTTP/2.
+    shell { cmp SS{server-ecdsacert.pem} server-ecdsacert.pem }
+    shell { cmp SS{server-eckey.pem} server-eckey.pem }
     shell { ${TEST_RUNNER} ./wf_test1.exe }
     shell { ${TEST_RUNNER} ./http_parser1.exe }
     shell { ${TEST_RUNNER} ./bearssl_test1.exe }

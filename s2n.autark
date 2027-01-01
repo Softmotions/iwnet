@@ -1,11 +1,34 @@
 option { IWN_S2N_URL                AWS s2n-tls external project sources URL }
 option { IWN_S2N_CMAKE_ARGS         Extra CMake arguments used to build AWS s2n-tls }
 option { IWN_S2N_LIBS               Libraries required to link AWS s2n-tls. Default: -lcrypto }
+option { IWN_S2N_OPENSSL_DIR        OpenSSL installation prefix for Windows builds }
 
 if { !defined { IWN_S2N_URL }
   set {
     IWN_S2N_URL
     https://github.com/aws/s2n-tls/archive/refs/tags/v1.7.13.tar.gz
+  }
+}
+
+if { defined { SYSTEM_WINDOWS }
+  if { !defined { IWN_S2N_OPENSSL_DIR }
+    set {
+      IWN_S2N_OPENSSL_DIR
+      ${TOOLCHAIN_SYSROOT /mingw64}
+    }
+  }
+  if { !defined { IWN_S2N_LIBS }
+    set {
+      IWN_S2N_LIBS
+      ^{ -L ${IWN_S2N_OPENSSL_DIR} /lib64}
+      ^{ -L ${IWN_S2N_OPENSSL_DIR} /lib}
+      -l:libcrypto.a
+      -lws2_32
+      -lcrypt32
+      -lbcrypt
+      -ladvapi32
+      -luser32
+    }
   }
 }
 
@@ -40,31 +63,49 @@ set {
   ^{C{${INSTALL_LIB_DIR}} /libs2n.a}
 }
 
-run {
-  shell { cmake -S ${S2N_SRC_DIR} -B ${S2N_BUILD_DIR}
-    -DCMAKE_BUILD_TYPE=Release
-    -DBUILD_SHARED_LIBS=OFF
-    -DBUILD_TESTING=OFF
-    -DUNSAFE_TREAT_WARNINGS_AS_ERRORS=OFF
-    -DCMAKE_POSITION_INDEPENDENT_CODE=ON
-    -DS2N_STACKTRACE=OFF
-    ${IWN_S2N_CMAKE_ARGS}
-  }
-  consumes {
-    ${S2N_SRC_DIR}
-  }
-  produces {
-    ^{${S2N_BUILD_DIR} /CMakeCache.txt}
+if { defined { SYSTEM_WINDOWS }
+  run {
+    shell { SS{.autark/s2n_build_win.sh}
+      ${S2N_SRC_DIR} ${S2N_BUILD_DIR} ${IWN_S2N_OPENSSL_DIR}
+      ${CC} ${AR} ${RANLIB ranlib} ${IWN_S2N_CMAKE_ARGS}
+    }
+    consumes {
+      SS{.autark/s2n_build_win.sh}
+      ${S2N_SRC_DIR}
+    }
+    produces {
+      ${S2N_LIB}
+    }
   }
 }
 
-run {
-  shell { cmake --build ${S2N_BUILD_DIR} --target s2n --parallel }
-  consumes {
-    ^{${S2N_BUILD_DIR} /CMakeCache.txt}
+if {!defined { SYSTEM_WINDOWS }
+  run {
+    shell { cmake -S ${S2N_SRC_DIR} -B ${S2N_BUILD_DIR}
+      -DCMAKE_BUILD_TYPE=Release
+      -DBUILD_SHARED_LIBS=OFF
+      -DBUILD_TESTING=OFF
+      -DUNSAFE_TREAT_WARNINGS_AS_ERRORS=OFF
+      -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+      -DS2N_STACKTRACE=OFF
+      ${IWN_S2N_CMAKE_ARGS}
+    }
+    consumes {
+      ${S2N_SRC_DIR}
+    }
+    produces {
+      ^{${S2N_BUILD_DIR} /CMakeCache.txt}
+    }
   }
-  produces {
-    ${S2N_LIB}
+
+  run {
+    shell { cmake --build ${S2N_BUILD_DIR} --target s2n --parallel }
+    consumes {
+      ^{${S2N_BUILD_DIR} /CMakeCache.txt}
+    }
+    produces {
+      ${S2N_LIB}
+    }
   }
 }
 

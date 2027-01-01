@@ -67,8 +67,7 @@ struct iwn_poller {
   int fds_count;              ///< Numbver of active file descriptors
   int max_poll_events;        ///< Max wait epoll_wait fd events at once
 
-  atomic_long timeout_next;      ///< Next timeout check
-  atomic_long timeout_checktime; ///< Last time of timeout check
+  atomic_long timeout_next; ///< Next timeout check
 
   struct iwtp   *tp;
   struct iwhmap *slots;
@@ -83,8 +82,7 @@ struct iwn_poller {
   bool      poll_thread_valid;    ///< `poll_thread` is joinable
   uint32_t  flags;                ///< Poller mode flags. See iwn_poller_flags_set()
 
-  atomic_bool   stop;
-  volatile bool housekeeping;          ///< CAS barrier for timeout cleaner
+  atomic_bool stop;
 };
 
 struct poller_slot {
@@ -467,43 +465,13 @@ static void _destroy(struct iwn_poller *p) {
 
 #if !defined(IWN_WIN32)
 
-static void _timer_ready_impl(struct iwn_poller *p) {
-  time_t ctime = _time_sec();
-  time_t timeout_next = ctime + 24L * 60 * 60;
-
-  if (ctime != p->timeout_checktime) {
-    struct iwhmap_iter iter;
-    struct poller_slot *h = 0;
-    p->timeout_checktime = ctime;
-
-    pthread_mutex_lock(&p->mtx);
-    iwhmap_iter_init(p->slots, &iter);
-    while (iwhmap_iter_next(&iter)) {
-      struct poller_slot *s = (struct poller_slot*) iter.val;
-      if (!(s->flags & (SLOT_REMOVED | SLOT_REMOVE_PENDING | SLOT_PROCESSING))) {
-        if (s->timeout_limit <= ctime) {
-          ++s->refs;
-          s->timeout_limit = INT_MAX;
-          s->next = h;
-          h = s;
-        } else if (s->timeout_limit < timeout_next) {
-          timeout_next = s->timeout_limit;
-        }
-      }
-    }
-    p->timeout_next = timeout_next;
-    pthread_mutex_unlock(&p->mtx);
-
-    while (h) {
-      struct poller_slot *n = h->next;
-      _slot_remove_unref(p, h->fd);
-      h = n;
-    }
-  }
-
+static void _timer_arm_locked(struct iwn_poller *p, time_t limit, time_t now) {
+  // A zero interval would disarm timerfd.
+  time_t delay = limit > now ? limit - now : 1;
+  p->timeout_next = now + delay;
 #if defined(IWN_EPOLL)
   {
-    struct itimerspec next = { { 0, 0 }, { timeout_next - ctime, 0 } };
+    struct itimerspec next = { { 0, 0 }, { delay, 0 } };
     timerfd_settime(p->timer_fd, 0, &next, 0);
   }
 #elif defined(IWN_KQUEUE)
@@ -513,7 +481,7 @@ static void _timer_ready_impl(struct iwn_poller *p) {
       .filter = EVFILT_TIMER,
       .flags = EV_ADD | EV_ENABLE | EV_CLEAR | EV_ONESHOT,
       .fflags = NOTE_SECONDS,
-      .data = timeout_next - ctime,
+      .data = delay,
     };
     if (kevent(p->fd, &ev, 1, 0, 0, 0) == -1) {
       iwrc rc = iwrc_set_errno(IW_ERROR_ERRNO, errno);
@@ -523,24 +491,52 @@ static void _timer_ready_impl(struct iwn_poller *p) {
 #endif
 }
 
-IW_INLINE int64_t _timer_ready(struct iwn_poller *p) {
-  if (__sync_bool_compare_and_swap(&p->housekeeping, false, true)) {
-    _timer_ready_impl(p);
-    __sync_bool_compare_and_swap(&p->housekeeping, true, false);
+static void _timer_ready(struct iwn_poller *p) {
+  struct iwhmap_iter iter;
+  struct poller_slot *h = 0;
+  pthread_mutex_lock(&p->mtx);
+  time_t now = _time_sec();
+  time_t next = now + 24L * 60 * 60;
+  iwhmap_iter_init(p->slots, &iter);
+  while (iwhmap_iter_next(&iter)) {
+    struct poller_slot *s = (struct poller_slot*) iter.val;
+    if (!(s->flags & (SLOT_REMOVED | SLOT_REMOVE_PENDING | SLOT_PROCESSING))) {
+      if (s->timeout_limit <= now) {
+        ++s->refs;
+        s->timeout_limit = INT_MAX;
+        s->next = h;
+        h = s;
+      } else if (s->timeout_limit < next) {
+        next = s->timeout_limit;
+      }
+    }
   }
-  return 0;
+  _timer_arm_locked(p, next, now);
+  pthread_mutex_unlock(&p->mtx);
+
+  while (h) {
+    struct poller_slot *n = h->next;
+    _slot_remove_unref(p, h->fd);
+    h = n;
+  }
 }
 
 static int64_t _timer_ready_fd(const struct iwn_poller_task *t, uint32_t events) {
   uint64_t buf;
   while (read(t->fd, &buf, sizeof(buf)) != -1) ;
-  return _timer_ready(t->poller);
+  _timer_ready(t->poller);
+  return 0;
 }
 
 IW_INLINE void _timer_check(struct iwn_poller *p, time_t time_limit) {
   long timeout_next = p->timeout_next;
   if (time_limit < timeout_next || timeout_next == 0) {
-    _timer_ready(p);
+    // A worker can rearm its slot in the same second as the previous check.
+    pthread_mutex_lock(&p->mtx);
+    if (!p->timeout_next || time_limit < p->timeout_next) {
+      _timer_arm_locked(p, time_limit, _time_sec());
+    }
+    pthread_mutex_unlock(&p->mtx);
   }
 }
 
@@ -841,6 +837,11 @@ void iwn_poller_set_timeout(struct iwn_poller *p, iwn_fd_t fd, long timeout_sec)
     return;
   }
   s->timeout = timeout_sec > 0 ? timeout_sec : 0;
+  // The worker sets the new deadline when it rearms this slot.
+  if (s->flags & SLOT_PROCESSING) {
+    pthread_mutex_unlock(&p->mtx);
+    return;
+  }
 #if defined(IWN_WIN32)
   s->win_deadline_ms = _win_deadline(s->timeout);
   iwn_poller_poke(p);
@@ -1545,10 +1546,7 @@ void iwn_poller_poll(struct iwn_poller *p) {
       fd = (int) event[i].ident;
       if (fd == p->fd) { // Own, not fd related event
         if (event[i].filter == EVFILT_TIMER) {
-          if (__sync_bool_compare_and_swap(&p->housekeeping, false, true)) {
-            _timer_ready_impl(p);
-            __sync_bool_compare_and_swap(&p->housekeeping, true, false);
-          }
+          _timer_ready(p);
         }
         continue;
       }

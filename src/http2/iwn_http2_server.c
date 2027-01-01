@@ -123,15 +123,15 @@ struct h2_conn {
   atomic_bool     flush_scheduled;
   atomic_uint     refs;
   pthread_t       loop_tid;
-  int  fd;
-  int  active_streams;
-  bool pa_closed;
-  bool in_loop;
-  bool write_wouldblock; ///< Transport write is blocked.
-  bool io_progress;
-  bool send_blocked;
-  bool abort;
-  bool closed;
+  iwn_fd_t fd;
+  int      active_streams;
+  bool     pa_closed;
+  bool     in_loop;
+  bool     write_wouldblock; ///< Transport write is blocked.
+  bool     io_progress;
+  bool     send_blocked;
+  bool     abort;
+  bool     closed;
 };
 
 /// Connection code (the poller event loop and the deferred flush task) marks
@@ -458,6 +458,8 @@ static struct iwn_val _resp_header_get(struct iwn_http_req *request, const char 
 
 static void _resp_body_clear(struct iwn_http_req *request) {
   struct h2_req *req = (void*) request;
+  iwxstr_destroy(req->owned);
+  req->owned = 0;
   if (req->resp_body_free) {
     req->resp_body_free((void*) req->resp_body);
     req->resp_body_free = 0;
@@ -512,6 +514,15 @@ static iwrc _resp_submit(struct h2_req *req) {
   }
   if (req->wf_on_response_headers_write) {
     req->wf_on_response_headers_write(&req->pub);
+  }
+
+  // Hive can read the body after the handler returns. Keep borrowed bytes alive.
+  if (req->resp_body_len && !req->resp_body_free && !req->owned) {
+    char *copy = iwpool_alloc(req->resp_body_len, req->pool);
+    if (!copy) {
+      return iwrc_set_errno(IW_ERROR_ALLOC, errno);
+    }
+    req->resp_body = memcpy(copy, req->resp_body, req->resp_body_len);
   }
 
   int hdr_cnt = 0;
@@ -640,18 +651,14 @@ static iwrc _resp_transfer_buf(
   if (*content_type != '\0') {
     RCC(rc, finish, iwn_http_response_header_set(request, "content-type", content_type, -1));
   }
-  iwxstr_destroy(req->owned);
+  _resp_body_clear(request);
   req->owned = buf;
   req->resp_body = iwxstr_ptr(buf);
   req->resp_body_len = iwxstr_size(buf);
-  req->resp_body_off = 0;
-  req->resp_body_free = 0;
-  rc = _resp_end(request);
+  return _resp_end(request);
 
 finish:
-  if (rc) {
-    iwxstr_destroy(buf);
-  }
+  iwxstr_destroy(buf);
   return rc;
 }
 

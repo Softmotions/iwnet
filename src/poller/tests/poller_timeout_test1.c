@@ -1,5 +1,5 @@
-// Check the inactivity deadline and verify that a Windows timer keeps the
-// same signed, pointer-sized identity in the poller and its callback.
+// Check the inactivity deadline at registration and after a callback switches
+// an active pipe to a short timeout. Also check the Windows timer identity.
 #include "iwtests.h"
 #include "iwn_utils.h"
 #include "iwn_poller.h"
@@ -7,6 +7,7 @@
 #include <iowow/iwlog.h>
 #include <iowow/iwp.h>
 
+#include <stdint.h>
 #include <unistd.h>
 #include <errno.h>
 #if defined(_WIN32)
@@ -39,6 +40,58 @@ static void test_timer_identity(void) {
   iwn_poller_poll(p);
   iwn_poller_destroy(&p);
   IW_TEST_ASSERT_EQUAL(seen, id);
+}
+
+#else
+
+static int64_t _set_deadline(const struct iwn_poller_task *task, uint32_t events) {
+  char c;
+  if (read(task->fd, &c, 1) != 1) {
+    return -1;
+  }
+  iwn_poller_set_timeout(task->poller, task->fd, 1);
+  return IWN_POLLIN;
+}
+
+static void _on_timeout(const struct iwn_poller_task *task) {
+  iwn_poller_shutdown_request(task->poller);
+}
+
+static int64_t _watchdog(const struct iwn_poller_task *task, uint32_t events) {
+  iwn_poller_shutdown_request(task->poller);
+  return -1;
+}
+
+static void test_timeout_from_callback(void) {
+  struct iwn_poller *p = 0;
+  int pair[2] = { -1, -1 };
+  int64_t start = 0, end = 0;
+  iwrc rc;
+  RCC(rc, finish, iwn_poller_create(1, 1, &p));
+  RCN(finish, pipe(pair));
+  RCC(rc, finish, iwn_poller_add(&(struct iwn_poller_task) {
+    .poller = p, .fd = pair[0], .events = IWN_POLLIN, .events_mod = IWN_POLLONESHOT, .timeout = 30,
+    .on_ready = _set_deadline, .on_dispose = _on_timeout,
+  }));
+  pair[0] = -1;
+  RCC(rc, finish, iwn_poller_add(&(struct iwn_poller_task) {
+    .poller = p, .events = IWN_POLLTIMEOUT, .timeout = 3000, .on_ready = _watchdog,
+  }));
+  RCN(finish, write(pair[1], "x", 1));
+  RCC(rc, finish, iwn_ts(&start));
+  iwn_poller_poll(p);
+  RCC(rc, finish, iwn_ts(&end));
+  IW_TEST_ASSERT(end - start >= 1000 && end - start < 2500);
+
+finish:
+  if (pair[0] >= 0) {
+    close(pair[0]);
+  }
+  if (pair[1] >= 0) {
+    close(pair[1]);
+  }
+  iwn_poller_destroy(&p);
+  IW_TEST_ASSERT_EQUAL(rc, 0);
 }
 
 #endif
@@ -89,6 +142,8 @@ int main(int argc, char *argv[]) {
     IW_TEST_CASE(test_poll_timeout),
 #ifdef _WIN32
     IW_TEST_CASE(test_timer_identity),
+#else
+    IW_TEST_CASE(test_timeout_from_callback),
 #endif
   };
   return iw_test_run(argc, argv, IW_TEST_SUITE("poller_timeout", cases, 0, suite_cleanup));
