@@ -3,7 +3,11 @@ set {
     SOURCES
   }
   ..${SOURCES}
-  poller/iwn_proc.c
+  if { defined { SYSTEM_WINDOWS }
+    poller/iwn_proc_win32.c
+  } else {
+    poller/iwn_proc.c
+  }
   poller/iwn_poller.c
   poller/iwn_scheduler.c
   poller/iwn_direct_poller_adapter.c

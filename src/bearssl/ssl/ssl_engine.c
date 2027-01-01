@@ -924,7 +924,7 @@ has_rec_tosend(const br_ssl_engine_context *rc)
  * is responsible for possibly enforcing a smaller fragment length.
  */
 static void
-clear_max_plaintext(const br_sslrec_out_clear_context *cc,
+clear_max_plaintext(const br_sslrec_out_class *const *cc,
 	size_t *start, size_t *end)
 {
 	size_t len;
@@ -941,7 +941,7 @@ clear_max_plaintext(const br_sslrec_out_clear_context *cc,
  * we just have to encode the header.
  */
 static unsigned char *
-clear_encrypt(br_sslrec_out_clear_context *cc,
+clear_encrypt(const br_sslrec_out_class **cc,
 	int record_type, unsigned version, void *data, size_t *data_len)
 {
 	unsigned char *buf;
@@ -958,11 +958,8 @@ clear_encrypt(br_sslrec_out_clear_context *cc,
 /* see bearssl_ssl.h */
 const br_sslrec_out_class br_sslrec_out_clear_vtable = {
 	sizeof(br_sslrec_out_clear_context),
-	(void (*)(const br_sslrec_out_class *const *, size_t *, size_t *))
-		&clear_max_plaintext,
-	(unsigned char *(*)(const br_sslrec_out_class **,
-		int, unsigned, void *, size_t *))
-		&clear_encrypt
+	&clear_max_plaintext,
+	&clear_encrypt
 };
 
 /* ==================================================================== */

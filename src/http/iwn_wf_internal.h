@@ -18,8 +18,8 @@ struct ctx {
   struct route      *root;
   struct iwn_poller *poller;
   struct iwpool     *pool;
-  int server_fd;
-  int request_file_max_size;
+  iwn_fd_t server_fd;
+  int      request_file_max_size;
 };
 
 struct route {

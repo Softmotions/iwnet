@@ -1,6 +1,7 @@
 #include "iwn_ws.h"
 #include "iwn_ws_server.h"
 #include "iwn_http_server_internal.h"
+#include "iwn_socket.h"
 #include "iwn_base64.h"
 
 #include "wslay/wslay.h"
@@ -15,10 +16,12 @@
 #include <pthread.h>
 #include <errno.h>
 #include <assert.h>
+#ifndef _WIN32
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#endif
 
 struct msg {
   char       *buf;
@@ -236,7 +239,7 @@ static bool _on_response_completed(struct iwn_http_req *hreq) {
   }
 
   // Intentionally ignore setsockopt() return value since non network sockets (Unix domain) can be used.
-  setsockopt(hreq->poller_adapter->fd, IPPROTO_TCP, TCP_NODELAY, &lv, (socklen_t) sizeof(lv));
+  iwn_socket_setsockopt(hreq->poller_adapter->fd, IPPROTO_TCP, TCP_NODELAY, &lv, (iwn_socklen_t) sizeof(lv));
 
   iwn_poller_set_timeout(ctx->hreq->poller_adapter->poller, ctx->hreq->poller_adapter->fd, 0);
   iwn_http_inject_poller_events_handler(hreq, _on_poller_adapter_event);
@@ -386,7 +389,12 @@ static void _write_fd_probe(struct iwn_poller *p, void *slot_user_data, void *fn
   ctx->ret = _ws_server_write(sess, ctx->buf, ctx->buf_len, ctx->opc);
 }
 
-static bool _ws_server_fd_write(struct iwn_poller *p, int fd, const char *buf, ssize_t buf_len, enum wslay_opcode opc) {
+static bool _ws_server_fd_write(
+  struct iwn_poller *p,
+  iwn_fd_t           fd,
+  const char        *buf,
+  ssize_t            buf_len,
+  enum wslay_opcode  opc) {
   struct write_fd_ctx ctx = {
     .buf = buf,
     .buf_len = buf_len,
@@ -400,7 +408,7 @@ bool iwn_ws_server_ping(struct iwn_ws_sess *sess, const char *buf, ssize_t buf_l
   return _ws_server_write(sess, buf, buf_len, WSLAY_PING);
 }
 
-bool iwn_ws_server_ping_fd(struct iwn_poller *p, int fd, const char *buf, ssize_t buf_len) {
+bool iwn_ws_server_ping_fd(struct iwn_poller *p, iwn_fd_t fd, const char *buf, ssize_t buf_len) {
   return _ws_server_fd_write(p, fd, buf, buf_len, WSLAY_PING);
 }
 
@@ -408,7 +416,7 @@ bool iwn_ws_server_write_binary(struct iwn_ws_sess *sess, const char *buf, ssize
   return _ws_server_write(sess, buf, buf_len, WSLAY_BINARY_FRAME);
 }
 
-bool iwn_ws_server_write_binary_fd(struct iwn_poller *p, int fd, const char *buf, ssize_t buf_len) {
+bool iwn_ws_server_write_binary_fd(struct iwn_poller *p, iwn_fd_t fd, const char *buf, ssize_t buf_len) {
   return _ws_server_fd_write(p, fd, buf, buf_len, WSLAY_BINARY_FRAME);
 }
 
@@ -416,7 +424,7 @@ bool iwn_ws_server_write(struct iwn_ws_sess *sess, const char *buf, ssize_t buf_
   return _ws_server_write(sess, buf, buf_len, WSLAY_TEXT_FRAME);
 }
 
-bool iwn_ws_server_write_fd(struct iwn_poller *p, int fd, const char *buf, ssize_t buf_len) {
+bool iwn_ws_server_write_fd(struct iwn_poller *p, iwn_fd_t fd, const char *buf, ssize_t buf_len) {
   return _ws_server_fd_write(p, fd, buf, buf_len, WSLAY_TEXT_FRAME);
 }
 
@@ -432,7 +440,7 @@ bool iwn_ws_server_write_json(struct iwn_ws_sess *sess, struct jbl_node *json) {
   return rv;
 }
 
-bool iwn_ws_server_write_json_fd(struct iwn_poller *p, int fd, struct jbl_node *json) {
+bool iwn_ws_server_write_json_fd(struct iwn_poller *p, iwn_fd_t fd, struct jbl_node *json) {
   bool rv = false;
   struct iwxstr *xstr = iwxstr_create_empty();
   if (xstr) {

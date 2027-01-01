@@ -2,7 +2,7 @@
 
 Pure `C` asynchronous HTTP framework providing websockets client/server, SSL, reverse proxy and routing.
 
-Works on Linux, macOS, FreeBSD
+Works on Linux, macOS, FreeBSD and Windows (MinGW-w64)
 
 * [Fast asynchronous HTTP server](./src/http) ([iwn_http_server.h](./src/http/iwn_http_server.h))
 * [Web framework based on HTTP server](./src/http) ([iwn_wf.h](./src/http/iwn_wf.h))   
@@ -107,9 +107,10 @@ transport level close rather than an orderly TLS shutdown.
 
 **Prerequisites**
 
-* Linux, macOS or FreeBSD
+* Linux, macOS, FreeBSD or Windows (MinGW-w64)
 * gcc or clang compiler (clang is preferred since allows code blocks API provided by this project)
 * pkgconf or pkg-config
+* Windows builds require MinGW-w64 (including winpthreads) and its import libraries (`ws2_32`, `advapi32`); on Windows run the build from an MSYS2/MinGW shell
 
 Builds powerd by [Autark](https://github.com/Softmotions/autark)
 
@@ -136,6 +137,52 @@ IW_TEST_FILTER=echo,multipart IWNET_RUN_TESTS=1 ./build.sh -c
 
 The C test cases are [iwtests.h](./src/iwtests.h) suites, see [TESTS.md](./TESTS.md)
 for the harness documentation and the project specific test layout.
+
+## Windows (MinGW-w64)
+
+Cross compilation from Linux using the MinGW-w64 toolchain:
+
+```sh
+./build.sh --toolchain=toolchains/windows-x86_64.autark -H autark-cache/windows-x86_64
+```
+
+The native MSYS2/MinGW64 shell can be used as well (`CC=gcc ./build.sh`). The
+Windows build produces `libiwnet.a` and, with `IWNET_BUILD_SHARED_LIBS=1`,
+`libiwnet.dll` together with its import library `libiwnet.dll.a`. The default iowow
+release includes the MinGW-w64 support needed by this build.
+
+Windows specifics and current limitations:
+
+* The poller uses `WSAPoll`; polled descriptors must be sockets (plain pipes and
+  file handles are not pollable). Timeout tasks (`IWN_POLLTIMEOUT`) are supported.
+* Unix domain sockets (`socket://` listen addresses and websocket URLs) are not
+  supported.
+* `iwn_proc` uses `CreateProcess` with dedicated I/O threads instead of poller
+  pipes; `kill_process_group` is implemented with Windows Job Objects.
+* The optional s2n-tls, HTTP/2 and gRPC components are not ported to Windows.
+* `iwn_proc_spec::on_fork_child` runs in the parent before `CreateProcess`.
+  The child can write to `comm_fds[1]` and read from `comm_fds[2]` using the
+  inherited Windows handles. Spawn returns `IW_ERROR_OVERFLOW` if a handle
+  cannot be passed through the existing `int` array.
+* `IWNET_RUN_TESTS=1` runs the portable poller, process, HTTP parser, web
+  framework, BearSSL and WebSocket suites. The POSIX shell scenarios, Unix socket,
+  pipe and process group tests, `tls_arm1` and Valgrind checks remain Unix-only.
+
+### Testing under Wine
+
+Autark builds the test helpers, statically links the MinGW thread runtime
+into the tests and stages the WebSocket certificates. On a Linux host with
+Wine installed, run the suite with:
+
+```sh
+WINEPREFIX="$PWD/autark-cache/wine" WINEDEBUG=-all \
+  IWNET_RUN_TESTS=1 BUILD_TYPE=Debug \
+  ./build.sh --toolchain=toolchains/windows-x86_64.autark -H autark-cache/windows-x86_64
+```
+
+The cross build uses the toolchain runner when configured and defaults to
+`wine`. Native Windows builds run the executables directly. Set
+`IWNET_BUILD_TESTS=1` on its own to build the tests without running them.
 
 
 

@@ -20,6 +20,8 @@ struct iwn_proc_ctx {
 
 struct iwn_proc_fork_child_ctx {
   const struct iwn_proc_ctx *ctx;
+  /// Data-out read/write, then data-in read/write. Missing endpoints are -1.
+  /// The child writes to [1] and reads from [2].
   int  comm_fds[4];
   void (*cmd_arg_append)(struct iwn_proc_fork_child_ctx *ctx, const char *arg);
   void (*cmd_arg_replace)(struct iwn_proc_fork_child_ctx *ctx, const char *arg, const char *replace);
@@ -59,6 +61,10 @@ struct iwn_proc_spec {
   iwrc (*on_fork_parent)(const struct iwn_proc_ctx *ctx, pid_t child_pid);
 
   /// On fork child handler.
+  /// @note On Windows it is called in the parent process before the child is
+  ///       created; `comm_fds` contains the inheritable handle values of the
+  ///       data channel endpoints. Spawn fails with IW_ERROR_OVERFLOW if a
+  ///       handle cannot be represented as an int.
   iwrc (*on_fork_child)(struct iwn_proc_fork_child_ctx *ctx);
 
   /// Sends a given signal to the child process if parent process exits.
@@ -208,5 +214,12 @@ IW_EXPORT IW_ALLOC char* iwn_proc_command_get(const struct iwn_proc_spec *spec);
 /// Gets instant number of managed processes (including the process groups of the
 /// processes started with `iwn_proc_spec::kill_process_group` which are still running).
 IW_EXPORT int iwn_proc_num_managed(void);
+
+#if defined(_WIN32) && !defined(WIFEXITED)
+#define WIFEXITED(s)   (((s) & 0x7f) == 0)
+#define WEXITSTATUS(s) (((s) >> 8) & 0xff)
+#define WIFSIGNALED(s) (((s) & 0x7f) != 0)
+#define WTERMSIG(s)    ((s) & 0x7f)
+#endif
 
 IW_EXTERN_C_END;

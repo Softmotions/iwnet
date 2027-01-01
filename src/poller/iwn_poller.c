@@ -1,5 +1,9 @@
 #include "iwn_poller.h"
 
+#if defined(_WIN32)
+#include "iwn_socket.h"
+#endif
+
 #include <iowow/iwutils.h>
 #include <iowow/iwlog.h>
 #include <iowow/iwp.h>
@@ -13,12 +17,17 @@
 #include <stdlib.h>
 #include <errno.h>
 #include <stdatomic.h>
-#include <unistd.h>
-#include <fcntl.h>
 #include <time.h>
 #include <limits.h>
 #include <string.h>
+
+#if defined(IWN_WIN32)
+// winsock2.h is included by iwn_socket.h
+#else
+#include <unistd.h>
+#include <fcntl.h>
 #include <sys/socket.h>
+#endif
 
 #if defined(IWN_KQUEUE)
 #include <sys/event.h>
@@ -36,9 +45,8 @@
 #define SLOT_PROCESSING     0x04U
 #define SLOT_UNSUBSCRIBED   0x08U
 
-#define REF_SET_LOCKED    0x01U
-#define REF_LOCKED        0x02U
-#define REF_DESTROY_DEFER 0x04U
+#define REF_SET_LOCKED 0x01U
+#define REF_LOCKED     0x02U
 
 struct iwn_poller {
   int fd;
@@ -47,8 +55,13 @@ struct iwn_poller {
   int timer_fd;        ///< fd to set up timeouts
 #endif
 
-#ifdef IWN_KQUEUE
+#if defined(IWN_KQUEUE) || defined(IWN_WIN32)
   int identity_seq;
+#endif
+#if defined(IWN_WIN32)
+  uint64_t registration_seq;
+  iwn_fd_t wakeup_r;           ///< Internal wakeup socket (read side)
+  iwn_fd_t wakeup_w;           ///< Internal wakeup socket (write side)
 #endif
 
   int fds_count;              ///< Numbver of active file descriptors
@@ -75,7 +88,7 @@ struct iwn_poller {
 };
 
 struct poller_slot {
-  int      fd;                                                   ///< File descriptor beeng polled
+  iwn_fd_t fd;                                                   ///< File descriptor beeng polled
   void    *user_data;                                            ///< Arbitrary user data associated with poller_task
   int64_t  (*on_ready)(const struct iwn_poller_task*, uint32_t); ///< On fd event ready
   void     (*on_dispose)(const struct iwn_poller_task*);         ///< On destroy handler
@@ -94,7 +107,24 @@ struct poller_slot {
   struct poller_slot *next;
   bool destroy_cas;
   bool abort;
+#if defined(IWN_WIN32)
+  uint64_t registration;
+  uint32_t win_mon_events;     ///< Socket events currently monitored by the poll loop
+  int64_t  win_deadline_ms;    ///< Monotonic deadline (ms) or INT64_MAX if none
+#endif
 };
+
+#if defined(IWN_WIN32)
+
+IW_INLINE int64_t _time_ms(void) {
+  return (int64_t) GetTickCount64();
+}
+
+IW_INLINE int64_t _win_deadline(long seconds) {
+  return seconds > 0 ? _time_ms() + (int64_t) seconds * 1000 + 10 : INT64_MAX;
+}
+
+#else
 
 IW_INLINE time_t _time_sec() {
   struct timespec t;
@@ -108,14 +138,59 @@ IW_INLINE time_t _time_sec() {
   return t.tv_sec;
 }
 
+#endif
+
+#if defined(IWN_WIN32)
+static inline struct iwhmap* _slots_map_create(void) {
+  return iwhmap_create_u64(0);
+}
+
+static inline iwrc _slots_map_put(struct iwhmap *m, iwn_fd_t fd, void *val) {
+  return iwhmap_put_u64(m, (uint64_t) (uintptr_t) fd, val);
+}
+
+static inline void* _slots_map_get(struct iwhmap *m, iwn_fd_t fd) {
+  return iwhmap_get_u64(m, (uint64_t) (uintptr_t) fd);
+}
+
+static inline bool _slots_map_remove(struct iwhmap *m, iwn_fd_t fd) {
+  return iwhmap_remove_u64(m, (uint64_t) (uintptr_t) fd);
+}
+
+#else
+static inline struct iwhmap* _slots_map_create(void) {
+  return iwhmap_create_u32(0);
+}
+
+static inline iwrc _slots_map_put(struct iwhmap *m, iwn_fd_t fd, void *val) {
+  return iwhmap_put_u32(m, (uint32_t) fd, val);
+}
+
+static inline void* _slots_map_get(struct iwhmap *m, iwn_fd_t fd) {
+  return iwhmap_get_u32(m, (uint32_t) fd);
+}
+
+static inline bool _slots_map_remove(struct iwhmap *m, iwn_fd_t fd) {
+  return iwhmap_remove_u32(m, (uint32_t) fd);
+}
+
+#endif
+
 static void _slot_destroy(struct poller_slot *s) {
   if (__sync_bool_compare_and_swap(&s->destroy_cas, false, true)) {  // Avoid recursion
     if (s->on_dispose) {
       s->on_dispose((void*) s);
     }
     if (s->fd > -1) {
+#if defined(IWN_WIN32)
+      if (!(s->events & IWN_POLLTIMEOUT)) {
+        iwn_socket_shutdown(s->fd, SHUT_RDWR);
+        iwn_socket_close(s->fd);
+      }
+#else
       shutdown(s->fd, SHUT_RDWR);
       close(s->fd);
+#endif
     }
     free(s);
   }
@@ -154,12 +229,20 @@ IW_INLINE void _service_fds_unsubcribe(struct iwn_poller *p) {
   }
 }
 
-#else
+#elif defined(IWN_EPOLL)
 
 IW_INLINE void _rw_fd_unsubscribe(struct poller_slot *s) {
   if (!(s->flags & SLOT_UNSUBSCRIBED)) {
     s->flags |= SLOT_UNSUBSCRIBED;
     epoll_ctl(s->poller->fd, EPOLL_CTL_DEL, s->fd, 0);
+  }
+}
+
+#elif defined(IWN_WIN32)
+
+IW_INLINE void _rw_fd_unsubscribe(struct poller_slot *s) {
+  if (!(s->flags & SLOT_UNSUBSCRIBED)) {
+    s->flags |= SLOT_UNSUBSCRIBED;
   }
 }
 
@@ -179,11 +262,11 @@ static bool _slot_unref(struct poller_slot *s, uint8_t flags) {
   if (destroy) {
     s->flags |= SLOT_REMOVED;
     _rw_fd_unsubscribe(s);
-    if (iwhmap_remove_u32(p->slots, s->fd)) {
+    if (_slots_map_remove(p->slots, s->fd)) {
       --p->fds_count;
 #if defined(IWN_EPOLL)
       if (p->fds_count < 3 && !(p->flags & IWN_POLLER_POLL_NO_FDS)) {
-#elif defined(IWN_KQUEUE)
+#elif defined(IWN_KQUEUE) || defined(IWN_WIN32)
       if (p->fds_count < 1 && !(p->flags & IWN_POLLER_POLL_NO_FDS)) {
 #endif
         iwn_poller_shutdown_request(p);
@@ -193,7 +276,7 @@ static bool _slot_unref(struct poller_slot *s, uint8_t flags) {
   if (!(flags & (REF_SET_LOCKED | REF_LOCKED))) {
     pthread_mutex_unlock(&p->mtx);
   }
-  if (destroy && !(flags & (REF_DESTROY_DEFER | REF_SET_LOCKED | REF_LOCKED))) {
+  if (destroy && !(flags & (REF_SET_LOCKED | REF_LOCKED))) {
     _slot_destroy(s);
   }
   return destroy;
@@ -204,27 +287,30 @@ static iwrc _slot_ref(struct poller_slot *s) {
   struct iwn_poller *p = s->poller;
   pthread_mutex_lock(&p->mtx);
   if (++s->refs == 1) {
-    struct poller_slot *os = iwhmap_get_u32(p->slots, s->fd);
+    struct poller_slot *os = _slots_map_get(p->slots, s->fd);
     if (os) {
       pthread_mutex_unlock(&p->mtx);
-      iwlog_error("FD: %d is managed already, poller: %d", s->fd, p->fd);
+      iwlog_error("FD: %lld is managed already, poller: %lld", (long long) s->fd, (long long) p->fd);
       return IW_ERROR_INVALID_STATE;
     }
-    rc = iwhmap_put_u32(p->slots, s->fd, s);
+    rc = _slots_map_put(p->slots, s->fd, s);
     if (!rc) {
       ++p->fds_count;
+#if defined(IWN_WIN32)
+      s->registration = ++p->registration_seq;
+#endif
     }
   }
   pthread_mutex_unlock(&p->mtx);
   return rc;
 }
 
-static struct poller_slot* _slot_ref_id(struct iwn_poller *p, int fd, uint8_t flags) {
+static struct poller_slot* _slot_ref_id(struct iwn_poller *p, iwn_fd_t fd, uint8_t flags) {
   struct poller_slot *s;
   if (!(flags & REF_LOCKED)) {
     pthread_mutex_lock(&p->mtx);
   }
-  s = iwhmap_get_u32(p->slots, fd);
+  s = _slots_map_get(p->slots, fd);
   if (s) {
     if (s->flags & (SLOT_REMOVED | SLOT_REMOVE_PENDING)) {
       s = 0;
@@ -238,20 +324,22 @@ static struct poller_slot* _slot_ref_id(struct iwn_poller *p, int fd, uint8_t fl
   return s;
 }
 
-IW_INLINE struct poller_slot* _slot_peek_leave_locked(struct iwn_poller *p, int fd) {
+IW_INLINE struct poller_slot* _slot_peek_leave_locked(struct iwn_poller *p, iwn_fd_t fd) {
   pthread_mutex_lock(&p->mtx);
-  return iwhmap_get_u32(p->slots, fd);
+  return _slots_map_get(p->slots, fd);
 }
 
-static void _slot_remove_unref(struct iwn_poller *p, int fd) {
+static void _slot_remove_unref(struct iwn_poller *p, iwn_fd_t fd) {
   struct poller_slot *s = _slot_peek_leave_locked(p, fd);
-  if (!s || (s->flags & (SLOT_REMOVE_PENDING | SLOT_REMOVED))) {
+  if (!s) {
     pthread_mutex_unlock(&p->mtx);
     return;
   }
+  // Release the caller's reference even if removal was requested meanwhile.
+  bool pending = s->flags & SLOT_REMOVE_PENDING;
   s->flags |= SLOT_REMOVE_PENDING;
   bool destroy = _slot_unref(s, REF_LOCKED);
-  if (!destroy) {
+  if (!pending && !destroy) {
     destroy = _slot_unref(s, REF_LOCKED);
   }
   pthread_mutex_unlock(&p->mtx);
@@ -261,7 +349,7 @@ static void _slot_remove_unref(struct iwn_poller *p, int fd) {
   return;
 }
 
-void iwn_poller_remove(struct iwn_poller *p, int fd) {
+void iwn_poller_remove(struct iwn_poller *p, iwn_fd_t fd) {
   if (!p) {
     return;
   }
@@ -269,7 +357,11 @@ void iwn_poller_remove(struct iwn_poller *p, int fd) {
   if (!s) {
     pthread_mutex_unlock(&p->mtx);
     if (fd > -1) {
+#if defined(IWN_WIN32)
+      iwn_socket_close(fd);
+#else
       close(fd);
+#endif
     }
     return;
   }
@@ -287,8 +379,9 @@ void iwn_poller_remove(struct iwn_poller *p, int fd) {
 }
 
 static void _poller_cleanup(struct iwn_poller *p) {
-  int *fds, i;
-  int buf[1024];
+  iwn_fd_t *fds;
+  int i;
+  iwn_fd_t buf[1024];
   struct iwhmap_iter iter;
 
   pthread_mutex_lock(&p->mtx);
@@ -304,7 +397,7 @@ static void _poller_cleanup(struct iwn_poller *p) {
   }
   iwhmap_iter_init(p->slots, &iter);
   for (i = 0; iwhmap_iter_next(&iter); ++i) {
-    fds[i] = (int) (intptr_t) iter.key;
+    fds[i] = ((struct poller_slot*) iter.val)->fd;
   }
   pthread_mutex_unlock(&p->mtx);
 
@@ -351,6 +444,13 @@ static void _destroy(struct iwn_poller *p) {
     }
 #elif defined(IWN_KQUEUE)
     _service_fds_unsubcribe(p);
+#elif defined(IWN_WIN32)
+    if (p->wakeup_r > -1) {
+      iwn_socket_close(p->wakeup_r);
+    }
+    if (p->wakeup_w > -1) {
+      iwn_socket_close(p->wakeup_w);
+    }
 #endif
 
     for (int i = 0, l = iwulist_length(&p->destroy_hooks); i < l; ++i) {
@@ -364,6 +464,8 @@ static void _destroy(struct iwn_poller *p) {
     free(p);
   }
 }
+
+#if !defined(IWN_WIN32)
 
 static void _timer_ready_impl(struct iwn_poller *p) {
   time_t ctime = _time_sec();
@@ -421,8 +523,7 @@ static void _timer_ready_impl(struct iwn_poller *p) {
 #endif
 }
 
-IW_INLINE int64_t _timer_ready(const struct iwn_poller_task *t, uint32_t events) {
-  struct iwn_poller *p = t->poller;
+IW_INLINE int64_t _timer_ready(struct iwn_poller *p) {
   if (__sync_bool_compare_and_swap(&p->housekeeping, false, true)) {
     _timer_ready_impl(p);
     __sync_bool_compare_and_swap(&p->housekeeping, true, false);
@@ -433,19 +534,21 @@ IW_INLINE int64_t _timer_ready(const struct iwn_poller_task *t, uint32_t events)
 static int64_t _timer_ready_fd(const struct iwn_poller_task *t, uint32_t events) {
   uint64_t buf;
   while (read(t->fd, &buf, sizeof(buf)) != -1) ;
-  return _timer_ready(t, events);
+  return _timer_ready(t->poller);
 }
 
-IW_INLINE void _timer_check(const struct iwn_poller_task *t, time_t time_limit) {
-  long timeout_next = t->poller->timeout_next;
+IW_INLINE void _timer_check(struct iwn_poller *p, time_t time_limit) {
+  long timeout_next = p->timeout_next;
   if (time_limit < timeout_next || timeout_next == 0) {
-    _timer_ready(t, 0);
+    _timer_ready(p);
   }
 }
 
+#endif // IWN_WIN32
+
 #if defined(IWN_KQUEUE)
 
-iwrc iwn_poller_arm_events(struct iwn_poller *p, int fd, uint32_t events) {
+iwrc iwn_poller_arm_events(struct iwn_poller *p, iwn_fd_t fd, uint32_t events) {
   int rci = 0;
   struct poller_slot *s = _slot_peek_leave_locked(p, fd);
   if (s && !s->abort) {
@@ -479,7 +582,7 @@ iwrc iwn_poller_arm_events(struct iwn_poller *p, int fd, uint32_t events) {
 
 #elif defined(IWN_EPOLL)
 
-iwrc iwn_poller_arm_events(struct iwn_poller *p, int fd, uint32_t events) {
+iwrc iwn_poller_arm_events(struct iwn_poller *p, iwn_fd_t fd, uint32_t events) {
   int rci = 0;
   struct epoll_event ev = { 0 };
   ev.events = events;
@@ -500,9 +603,25 @@ iwrc iwn_poller_arm_events(struct iwn_poller *p, int fd, uint32_t events) {
   return 0;
 }
 
+#elif defined(IWN_WIN32)
+
+iwrc iwn_poller_arm_events(struct iwn_poller *p, iwn_fd_t fd, uint32_t events) {
+  struct poller_slot *s = _slot_peek_leave_locked(p, fd);
+  if (s && !s->abort) {
+    if (s->flags & SLOT_PROCESSING) {
+      s->events_armed |= events;
+    } else {
+      s->win_mon_events = (events | s->events_mod) & (IWN_POLLIN | IWN_POLLOUT);
+      iwn_poller_poke(p);
+    }
+  }
+  pthread_mutex_unlock(&p->mtx);
+  return 0;
+}
+
 #endif
 
-#if defined(IWN_KQUEUE)
+#if defined(IWN_KQUEUE) || defined(IWN_WIN32)
 
 static int _next_kevent_identity(struct poller_slot *s) {
   int ret;
@@ -529,9 +648,15 @@ static iwrc _poller_timeout_create_fd(struct poller_slot *s) {
   if (s->fd < 0) {
     return iwrc_set_errno(IW_ERROR_ERRNO, errno);
   }
+  #elif defined(IWN_WIN32)
+  s->fd = _next_kevent_identity(s);
+  s->win_deadline_ms = _time_ms() + s->timeout;
+  s->win_mon_events = 0;
   #endif
   return 0;
 }
+
+#if !defined(IWN_WIN32)
 
 static iwrc _poller_timeout_add(struct poller_slot *s) {
 #if defined(IWN_KQUEUE)
@@ -561,7 +686,9 @@ static iwrc _poller_timeout_add(struct poller_slot *s) {
   return 0;
 }
 
-iwrc iwn_poller_add2(const struct iwn_poller_task *task, int *out_fd) {
+#endif
+
+iwrc iwn_poller_add2(const struct iwn_poller_task *task, iwn_fd_t *out_fd) {
   if (!task || !task->poller || (!(task->events & IWN_POLLTIMEOUT) && task->fd < 0)) {
     return IW_ERROR_INVALID_ARGS;
   }
@@ -582,15 +709,33 @@ iwrc iwn_poller_add2(const struct iwn_poller_task *task, int *out_fd) {
     }
   }
 
+#if defined(IWN_WIN32)
+  // WSAPoll can dispatch the task as soon as the slot is published.
+  if (!(s->events & IWN_POLLTIMEOUT)) {
+    s->win_mon_events = (s->events | s->events_mod) & (IWN_POLLIN | IWN_POLLOUT);
+    s->win_deadline_ms = _win_deadline(s->timeout);
+  }
+#else
+  if (!(s->events & IWN_POLLTIMEOUT)) {
+    s->timeout_limit = s->timeout > 0 ? _time_sec() + s->timeout : INT_MAX;
+  }
+  long limit = s->timeout_limit;
+#endif
+  iwn_fd_t fd = s->fd;
   rc = _slot_ref(s);
   if (rc) {
-    if ((task->events & IWN_POLLTIMEOUT) && s->fd > -1) {
-      close(s->fd);
+#if defined(IWN_EPOLL)
+    if (task->events & IWN_POLLTIMEOUT) {
+      close(fd);
     }
+#endif
     free(s);
     return rc;
   }
 
+#if defined(IWN_WIN32)
+  iwn_poller_poke(p);
+#else
   if (IW_UNLIKELY(task->events & IWN_POLLTIMEOUT)) {
     rc = _poller_timeout_add(s);
   } else {
@@ -629,40 +774,40 @@ iwrc iwn_poller_add2(const struct iwn_poller_task *task, int *out_fd) {
 
 #endif
 
-    if (s->timeout > 0) {
-      s->timeout_limit = _time_sec() + s->timeout;
-      _timer_check((void*) s, s->timeout_limit);
-    } else {
-      s->timeout_limit = INT_MAX;
+    if (limit != INT_MAX) {
+      _timer_check(p, limit);
     }
   }
 
 finish:
   if (rc) {
     s->on_dispose = 0;
-    iwn_poller_remove(p, s->fd);
-  } else if (out_fd) {
-    *out_fd = s->fd;
+    iwn_poller_remove(p, fd);
+    return rc;
   }
-  return rc;
+#endif
+  if (out_fd) {
+    *out_fd = fd;
+  }
+  return 0;
 }
 
 iwrc iwn_poller_add(const struct iwn_poller_task *task) {
   return iwn_poller_add2(task, 0);
 }
 
-bool iwn_poller_fd_is_managed(struct iwn_poller *p, int fd) {
+bool iwn_poller_fd_is_managed(struct iwn_poller *p, iwn_fd_t fd) {
   bool ret;
   pthread_mutex_lock(&p->mtx);
-  ret = iwhmap_get_u32(p->slots, fd) != 0;
+  ret = _slots_map_get(p->slots, fd) != 0;
   pthread_mutex_unlock(&p->mtx);
   return ret;
 }
 
-bool iwn_poller_fd_ref(struct iwn_poller *p, int fd, int refs) {
+bool iwn_poller_fd_ref(struct iwn_poller *p, iwn_fd_t fd, int refs) {
   bool ret = false, destroy = false;
   pthread_mutex_lock(&p->mtx);
-  struct poller_slot *s = iwhmap_get_u32(p->slots, fd);
+  struct poller_slot *s = _slots_map_get(p->slots, fd);
   if (s) {
     ret = true;
     s->refs += refs;
@@ -670,11 +815,11 @@ bool iwn_poller_fd_ref(struct iwn_poller *p, int fd, int refs) {
     if (destroy) {
       s->flags |= SLOT_REMOVED;
       _rw_fd_unsubscribe(s);
-      if (iwhmap_remove_u32(p->slots, s->fd)) {
+      if (_slots_map_remove(p->slots, s->fd)) {
         --p->fds_count;
 #if defined(IWN_EPOLL)
         if (p->fds_count < 3) {
-#elif defined(IWN_KQUEUE)
+#elif defined(IWN_KQUEUE) || defined(IWN_WIN32)
         if (p->fds_count < 1) {
 #endif
           iwn_poller_shutdown_request(p);
@@ -689,23 +834,26 @@ bool iwn_poller_fd_ref(struct iwn_poller *p, int fd, int refs) {
   return ret;
 }
 
-void iwn_poller_set_timeout(struct iwn_poller *p, int fd, long timeout_sec) {
+void iwn_poller_set_timeout(struct iwn_poller *p, iwn_fd_t fd, long timeout_sec) {
   struct poller_slot *s = _slot_peek_leave_locked(p, fd);
   if (!s || s->timeout == timeout_sec || (s->events & IWN_POLLTIMEOUT)) {
     pthread_mutex_unlock(&p->mtx);
     return;
   }
-  if (timeout_sec > 0) {
-    s->timeout = timeout_sec;
-    s->timeout_limit = _time_sec() + s->timeout;
-  } else {
-    s->timeout = 0;
-    s->timeout_limit = INT_MAX;
-  }
+  s->timeout = timeout_sec > 0 ? timeout_sec : 0;
+#if defined(IWN_WIN32)
+  s->win_deadline_ms = _win_deadline(s->timeout);
+  iwn_poller_poke(p);
+#else
+  time_t limit = s->timeout ? _time_sec() + s->timeout : INT_MAX;
+  s->timeout_limit = limit;
+#endif
   pthread_mutex_unlock(&p->mtx);
+#if !defined(IWN_WIN32)
   if (timeout_sec > 0) {
-    _timer_check((void*) s, s->timeout_limit);
+    _timer_check(p, limit);
   }
+#endif
 }
 
 void iwn_poller_poke(struct iwn_poller *p) {
@@ -731,6 +879,11 @@ void iwn_poller_poke(struct iwn_poller *p) {
     if (write(p->event_fd, &data, sizeof(data)) == -1) {
       iwlog_ecode_error3(iwrc_set_errno(IW_ERROR_IO_ERRNO, errno));
     }
+  }
+#elif defined(IWN_WIN32)
+  if (p && p->wakeup_w > -1) {
+    char c = 1;
+    (void) iwn_socket_send(p->wakeup_w, &c, 1, 0);
   }
 #endif
 }
@@ -805,6 +958,72 @@ finish:
 
 #endif
 
+#if defined(IWN_WIN32)
+
+static iwrc _win_wakeup_create(struct iwn_poller *p) {
+  iwrc rc = 0;
+  iwn_fd_t listener = -1, client = -1, server = -1;
+  struct sockaddr_in addr = { 0 };
+  iwn_socklen_t alen = sizeof(addr);
+
+  iwn_socket_global_init();
+  listener = iwn_socket_new(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (listener < 0) {
+    rc = iwrc_set_errno(IW_ERROR_IO_ERRNO, errno);
+    goto finish;
+  }
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  addr.sin_port = 0;
+  if (iwn_socket_bind(listener, (struct sockaddr*) &addr, sizeof(addr)) != 0) {
+    rc = iwrc_set_errno(IW_ERROR_IO_ERRNO, errno);
+    goto finish;
+  }
+  if (iwn_socket_getsockname(listener, (struct sockaddr*) &addr, &alen) != 0) {
+    rc = iwrc_set_errno(IW_ERROR_IO_ERRNO, errno);
+    goto finish;
+  }
+  if (iwn_socket_listen(listener, 1) != 0) {
+    rc = iwrc_set_errno(IW_ERROR_IO_ERRNO, errno);
+    goto finish;
+  }
+  client = iwn_socket_new(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (client < 0) {
+    rc = iwrc_set_errno(IW_ERROR_IO_ERRNO, errno);
+    goto finish;
+  }
+  if (iwn_socket_connect(client, (struct sockaddr*) &addr, alen) != 0) {
+    rc = iwrc_set_errno(IW_ERROR_IO_ERRNO, errno);
+    goto finish;
+  }
+  server = iwn_socket_accept(listener, 0, 0);
+  if (server < 0) {
+    rc = iwrc_set_errno(IW_ERROR_IO_ERRNO, errno);
+    goto finish;
+  }
+  if (iwn_socket_set_nonblock(client, true) != 0 || iwn_socket_set_nonblock(server, true) != 0) {
+    rc = iwrc_set_errno(IW_ERROR_IO_ERRNO, errno);
+    goto finish;
+  }
+  p->wakeup_r = server;
+  p->wakeup_w = client;
+  server = client = -1;
+
+finish:
+  if (listener > -1) {
+    iwn_socket_close(listener);
+  }
+  if (client > -1) {
+    iwn_socket_close(client);
+  }
+  if (server > -1) {
+    iwn_socket_close(server);
+  }
+  return rc;
+}
+
+#endif
+
 static iwrc _create(const struct iwn_poller_spec *spec_, struct iwn_poller **out_poller) {
   if (!out_poller || !spec_) {
     return IW_ERROR_INVALID_ARGS;
@@ -834,11 +1053,15 @@ static iwrc _create(const struct iwn_poller_spec *spec_, struct iwn_poller **out
   p->timer_fd = -1;
   p->event_fd = -1;
 #endif
+#if defined(IWN_WIN32)
+  p->wakeup_r = -1;
+  p->wakeup_w = -1;
+#endif
   p->max_poll_events = spec.one_shot_events;
   p->destroy_hooks.usize = sizeof(iwn_poller_destroy_hook);
 
   RCN(finish, pthread_mutex_init(&p->mtx, 0));
-  RCB(finish, p->slots = iwhmap_create_u32(0));
+  RCB(finish, p->slots = _slots_map_create());
   RCC(rc, finish, iwtp_start_by_spec(&(struct iwtp_spec) {
     .num_threads = spec.num_threads,
     .overflow_threads_factor = spec.overflow_threads_factor,
@@ -853,6 +1076,8 @@ static iwrc _create(const struct iwn_poller_spec *spec_, struct iwn_poller **out
   RCN(finish, p->fd = epoll_create1(EPOLL_CLOEXEC));
   RCC(rc, finish, _eventfd_ensure(p));
   RCC(rc, finish, _timerfd_ensure(p));
+#elif defined(IWN_WIN32)
+  RCC(rc, finish, _win_wakeup_create(p));
 #endif
 
 finish:
@@ -878,12 +1103,11 @@ iwrc iwn_poller_create(int num_threads, int one_shot_events, struct iwn_poller *
 static void _worker_fn(void *arg) {
   int64_t n;
   int rci = 0;
-  long timeout = 0;
-  bool destroy = false, abort = false;
+  bool abort = false;
   struct poller_slot *s = arg;
   struct iwn_poller *p = s->poller;
   uint32_t events = s->events_processing;
-  int fd = s->fd;
+  iwn_fd_t fd = s->fd;
 
 start:
 
@@ -896,9 +1120,8 @@ start:
     n = -1;
   }
   if (n < 0) {
-    rci = -1;
-    destroy = _slot_unref(s, REF_DESTROY_DEFER);
-    goto finish;
+    _slot_remove_unref(p, fd);
+    return;
   } else if (n > 0) {
     events = (uint32_t) n;
   } else {
@@ -945,19 +1168,34 @@ start:
 #endif
   }
 
-  destroy = _slot_unref(s, REF_LOCKED);
-  timeout = s->timeout;
+  if (abort || rci < 0) {
+    pthread_mutex_unlock(&p->mtx);
+    _slot_remove_unref(p, fd);
+    return;
+  }
+  bool destroy = _slot_unref(s, REF_LOCKED);
+#if defined(IWN_WIN32)
+  if (!destroy) {
+    s->win_mon_events = events & (IWN_POLLIN | IWN_POLLOUT);
+    s->win_deadline_ms = _win_deadline(s->timeout);
+  }
+#else
+  long limit = 0;
+  if (!destroy && s->timeout > 0) {
+    limit = _time_sec() + s->timeout;
+    s->timeout_limit = limit;
+  }
+#endif
   pthread_mutex_unlock(&p->mtx);
-
-finish:
   if (destroy) {
     _slot_destroy(s);
-  } else if (abort || rci < 0) {
-    iwn_poller_remove(p, fd);
-  } else if (timeout > 0) {
-    long timeout_limit = _time_sec() + timeout;
-    s->timeout_limit = timeout_limit;
-    _timer_check((void*) s, timeout_limit);
+#if defined(IWN_WIN32)
+  } else {
+    iwn_poller_poke(p);
+#else
+  } else if (limit) {
+    _timer_check(p, limit);
+#endif
   }
 }
 
@@ -972,13 +1210,13 @@ bool iwn_poller_alive(struct iwn_poller *p) {
   return p && !atomic_load_explicit(&p->stop, memory_order_acquire);
 }
 
-uint32_t iwn_poller_armed_events(struct iwn_poller *p, int fd) {
+uint32_t iwn_poller_armed_events(struct iwn_poller *p, iwn_fd_t fd) {
   uint32_t ret = 0;
   if (!p) {
     return 0;
   }
   pthread_mutex_lock(&p->mtx);
-  struct poller_slot *s = iwhmap_get_u32(p->slots, fd);
+  struct poller_slot *s = _slots_map_get(p->slots, fd);
   if (s && (s->flags & SLOT_PROCESSING)) {
     ret = s->events_armed;
   }
@@ -990,7 +1228,7 @@ iwrc iwn_poller_task(struct iwn_poller *p, void (*task)(void*), void *arg) {
   return iwtp_schedule(p->tp, task, arg);
 }
 
-bool iwn_poller_probe(struct iwn_poller *p, int fd, iwn_poller_probe_fn probe, void *fn_user_data) {
+bool iwn_poller_probe(struct iwn_poller *p, iwn_fd_t fd, iwn_poller_probe_fn probe, void *fn_user_data) {
   struct poller_slot *s = _slot_ref_id(p, fd, 0);
   if (s) {
     probe(p, s->user_data, fn_user_data);
@@ -1055,7 +1293,205 @@ void iwn_poller_flags_set(struct iwn_poller *p, uint32_t flags) {
   p->flags = flags;
 }
 
+#if defined(IWN_WIN32)
+
+static void _win_dispatch_ready(
+  struct iwn_poller *p,
+  iwn_fd_t           fd,
+  uint64_t           seq,
+  uint32_t           events,
+  bool               abort,
+  int64_t            expired_at) {
+  pthread_mutex_lock(&p->mtx);
+  struct poller_slot *s = _slots_map_get(p->slots, fd);
+  // A socket handle can be reused while WSAPoll is waiting.
+  if (  !s || s->registration > seq || (s->flags & (SLOT_REMOVED | SLOT_REMOVE_PENDING | SLOT_PROCESSING))
+     || (expired_at && s->win_deadline_ms > expired_at)) {
+    pthread_mutex_unlock(&p->mtx);
+    return;
+  }
+  if (expired_at) {
+    events = (s->events & IWN_POLLTIMEOUT) ? IWN_POLLIN : 0;
+  } else {
+    events &= s->win_mon_events;
+    if (!events && !abort) {
+      pthread_mutex_unlock(&p->mtx);
+      return;
+    }
+  }
+  ++s->refs;
+  if (events) {
+    s->abort = abort;
+    s->flags |= SLOT_PROCESSING;
+    s->events_processing = events;
+    s->win_deadline_ms = INT64_MAX;
+  }
+  pthread_mutex_unlock(&p->mtx);
+
+  if (!events || iwtp_schedule(p->tp, _worker_fn, s)) {
+    _slot_remove_unref(p, fd);
+  }
+}
+
+static void _win_poll(struct iwn_poller *p) {
+  int cap = 0;
+  struct pollfd *pfds = 0;
+
+  if (p->thread_name) {
+    iwp_set_current_thread_name(p->thread_name);
+    free(p->thread_name);
+    p->thread_name = 0;
+  }
+  pthread_mutex_lock(&p->mtx);
+  atomic_store_explicit(&p->stop, !p->fds_count && !(p->flags & IWN_POLLER_POLL_NO_FDS), memory_order_release);
+  pthread_mutex_unlock(&p->mtx);
+  if (p->barrier_poll) {
+    pthread_barrier_wait(p->barrier_poll);
+  }
+
+  while (!atomic_load_explicit(&p->stop, memory_order_acquire)) {
+    int cnt = 0;
+
+    pthread_mutex_lock(&p->mtx);
+    int need = (int) iwhmap_count(p->slots) + 1;
+    if (need > cap) {
+      int ncap = cap > 0 ? cap : 16;
+      while (ncap < need) {
+        ncap *= 2;
+      }
+      struct pollfd *npfds = realloc(pfds, (size_t) ncap * sizeof(*pfds));
+      if (!npfds) {
+        pthread_mutex_unlock(&p->mtx);
+        iwlog_ecode_error3(iwrc_set_errno(IW_ERROR_ALLOC, errno));
+        break;
+      }
+      pfds = npfds;
+      cap = ncap;
+    }
+
+    pfds[cnt].fd = (SOCKET) (intptr_t) p->wakeup_r;
+    pfds[cnt].events = POLLRDNORM;
+    pfds[cnt].revents = 0;
+    uint64_t seq = p->registration_seq;
+    cnt++;
+
+    int64_t now;
+    int64_t next_deadline = INT64_MAX;
+    struct iwhmap_iter iter;
+    iwhmap_iter_init(p->slots, &iter);
+    while (iwhmap_iter_next(&iter)) {
+      struct poller_slot *s = (struct poller_slot*) iter.val;
+      if (s->flags & (SLOT_REMOVED | SLOT_REMOVE_PENDING | SLOT_PROCESSING)) {
+        continue;
+      }
+      if (s->win_mon_events) {
+        SHORT ev = 0;
+        if (s->win_mon_events & IWN_POLLIN) {
+          ev |= POLLRDNORM;
+        }
+        if (s->win_mon_events & IWN_POLLOUT) {
+          ev |= POLLWRNORM;
+        }
+        pfds[cnt++] = (struct pollfd) {
+          .fd = (SOCKET) s->fd, .events = ev
+        };
+      }
+      if (s->win_deadline_ms < next_deadline) {
+        next_deadline = s->win_deadline_ms;
+      }
+    }
+    pthread_mutex_unlock(&p->mtx);
+
+    int timeout_ms = -1;
+    if (next_deadline != INT64_MAX) {
+      now = _time_ms();
+      if (next_deadline <= now) {
+        timeout_ms = 0;
+      } else {
+        int64_t d = next_deadline - now;
+        timeout_ms = d > (int64_t) INT_MAX ? INT_MAX : (int) d;
+      }
+    }
+
+    int rci = WSAPoll(pfds, (ULONG) cnt, timeout_ms);
+    if (rci == SOCKET_ERROR) {
+      int e = WSAGetLastError();
+      if (e == WSAEINTR) {
+        continue;
+      }
+      if (e == WSAENOTSOCK || e == WSAEINVAL) {
+        // A socket was closed or changed concurrently; rebuild the poll set
+        Sleep(1);
+        continue;
+      }
+      errno = iwn_wsa_errno(e);
+      iwlog_ecode_error3(iwrc_set_errno(IW_ERROR_IO_ERRNO, errno));
+      Sleep(1);
+      continue;
+    }
+
+    if (rci > 0) {
+      for (int i = 0; i < cnt; ++i) {
+        SHORT rev = pfds[i].revents;
+        if (!rev) {
+          continue;
+        }
+        if (i == 0) {
+          char buf[256];
+          while (iwn_socket_recv(p->wakeup_r, buf, sizeof(buf), 0) > 0) ;
+          continue;
+        }
+        uint32_t events = 0;
+        bool abort = false;
+        if (rev & (POLLRDNORM | POLLIN | POLLRDBAND)) {
+          events |= IWN_POLLIN;
+        }
+        if (rev & (POLLWRNORM | POLLOUT | POLLWRBAND)) {
+          events |= IWN_POLLOUT;
+        }
+        if (rev & (POLLERR | POLLHUP | POLLNVAL)) {
+          abort = true;
+        }
+        _win_dispatch_ready(p, (iwn_fd_t) pfds[i].fd, seq, events, abort, 0);
+      }
+    }
+
+    // Process expired deadlines (IWN_POLLTIMEOUT tasks and inactivity timeouts)
+    if (next_deadline == INT64_MAX || (now = _time_ms()) < next_deadline) {
+      continue;
+    }
+    int exp_cnt = 0;
+    pthread_mutex_lock(&p->mtx);
+    iwhmap_iter_init(p->slots, &iter);
+    while (iwhmap_iter_next(&iter)) {
+      struct poller_slot *s = (struct poller_slot*) iter.val;
+      if (s->flags & (SLOT_REMOVED | SLOT_REMOVE_PENDING | SLOT_PROCESSING)) {
+        continue;
+      }
+      if (s->win_deadline_ms == INT64_MAX || s->win_deadline_ms > now) {
+        continue;
+      }
+      if (exp_cnt < cap) {
+        pfds[exp_cnt++].fd = (SOCKET) s->fd;
+      }
+    }
+    pthread_mutex_unlock(&p->mtx);
+
+    for (int i = 0; i < exp_cnt; ++i) {
+      _win_dispatch_ready(p, (iwn_fd_t) pfds[i].fd, seq, 0, false, now);
+    }
+  }
+
+  free(pfds);
+  _poller_cleanup(p);
+}
+
+#endif
+
 void iwn_poller_poll(struct iwn_poller *p) {
+#if defined(IWN_WIN32)
+  _win_poll(p);
+#else
   atomic_store_explicit(&p->stop, false, memory_order_release);
   if (p->thread_name) {
     iwp_set_current_thread_name(p->thread_name);
@@ -1188,4 +1624,5 @@ void iwn_poller_poll(struct iwn_poller *p) {
   }
   // Close all polled descriptors
   _poller_cleanup(p);
+#endif
 }

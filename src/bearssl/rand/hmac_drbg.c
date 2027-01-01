@@ -23,6 +23,7 @@
  */
 
 #include "inner.h"
+#include "vtables.h"
 
 /* see bearssl.h */
 void
@@ -146,12 +147,4 @@ br_hmac_drbg_update(br_hmac_drbg_context *ctx, const void *seed, size_t len)
 }
 
 /* see bearssl.h */
-const br_prng_class br_hmac_drbg_vtable = {
-	sizeof(br_hmac_drbg_context),
-	(void (*)(const br_prng_class **, const void *, const void *, size_t))
-		&br_hmac_drbg_init,
-	(void (*)(const br_prng_class **, void *, size_t))
-		&br_hmac_drbg_generate,
-	(void (*)(const br_prng_class **, const void *, size_t))
-		&br_hmac_drbg_update
-};
+BR_PRNG_VTABLE(br_hmac_drbg);

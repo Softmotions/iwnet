@@ -4,6 +4,7 @@
 
 #include "iwn_http_server_internal.h"
 #include "iwn_poller_adapter.h"
+#include "iwn_socket.h"
 #include "iwn_url.h"
 #include "iwn_scheduler.h"
 #include "poller/iwn_direct_poller_adapter.h"
@@ -20,34 +21,35 @@
 #include <iowow/iwpool.h>
 #include <iowow/iwxstr.h>
 
-#include <arpa/inet.h>
 #include <assert.h>
 #include <stdatomic.h>
 #include <ctype.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#ifndef _WIN32
+#include <arpa/inet.h>
+#include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
-#include <pthread.h>
-#include <stdatomic.h>
-#include <stdlib.h>
-#include <string.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/un.h>
 #include <sys/file.h>
-#include <time.h>
 #include <unistd.h>
+#endif
 
 struct server {
   struct iwn_http_server      server;
   struct iwn_http_server_spec spec;
-  long stime;  ///< Server time second since epoch.
-  int  fd;
-  int  refs;
+  long     stime; ///< Server time second since epoch.
+  iwn_fd_t fd;
+  int      refs;
   pthread_mutex_t mtx;
   pthread_mutex_t mtx_ssl;
   struct iwpool  *pool;
@@ -125,14 +127,14 @@ struct proxy {
   struct iwn_pairs headers;  ///< Extra headers to add to the proxied request
   struct iwn_url   url;
   pthread_mutex_t  mtx;
-  size_t channel_buf_max_size;       ///< Max size of intemediate data buffer for read/write proxy channels.
-                                     /// Default: 1048576(1MB)
-  uint32_t      timeout_connect_sec; ///< Socket connect timeout in seconds.
-  uint32_t      timeout_data_sec;    ///< Socket data events timeout in seconds.
-  volatile int  fd;
-  volatile int  fd_timeout;
-  volatile bool connected;
-  volatile bool disconnected;
+  size_t channel_buf_max_size;  ///< Max size of intemediate data buffer for read/write proxy channels.
+                                /// Default: 1048576(1MB)
+  uint32_t timeout_connect_sec; ///< Socket connect timeout in seconds.
+  uint32_t timeout_data_sec;    ///< Socket data events timeout in seconds.
+  volatile iwn_fd_t fd;
+  volatile iwn_fd_t fd_timeout;
+  volatile bool     connected;
+  volatile bool     disconnected;
 };
 
 struct client {
@@ -162,9 +164,9 @@ struct client {
   int64_t _transport_events; ///< Poller events requested by the transport
 
   atomic_int refs;
-  int      fd;
-  uint8_t  state;    ///< HTTP_SESSION_{INIT,READ,WRITE,NOP}
-  uint16_t flags;    ///< HTTP_END_SESSION,HTTP_AUTOMATIC,HTTP_CHUNKED_RESPONSE...
+  iwn_fd_t   fd;
+  uint8_t    state;  ///< HTTP_SESSION_{INIT,READ,WRITE,NOP}
+  uint16_t   flags;  ///< HTTP_END_SESSION,HTTP_AUTOMATIC,HTTP_CHUNKED_RESPONSE...
 
   char ip[46]; ///< Client ip address
 };
@@ -428,7 +430,7 @@ static void _server_time(struct server *server, char out_buf[32]) {
     server->stime = rawtime;
     struct tm *timeinfo = gmtime(&rawtime);
     if (timeinfo) {
-      strftime(server->stime_text, sizeof(server->stime_text), "%a, %d %b %Y %T %Z", timeinfo);
+      strftime(server->stime_text, sizeof(server->stime_text), "%a, %d %b %Y %H:%M:%S GMT", timeinfo);
     } else {
       out_buf[0] = '\0';
     }
@@ -1070,14 +1072,8 @@ struct token _transition(struct client *client, char c, int8_t from, int8_t to) 
   return emitted;
 }
 
-static iwrc _fd_make_non_blocking(int fd) {
-  int rci, flags;
-  while ((flags = fcntl(fd, F_GETFL, 0)) == -1 && errno == EINTR) ;
-  if (flags == -1) {
-    return iwrc_set_errno(IW_ERROR_ERRNO, errno);
-  }
-  while ((rci = fcntl(fd, F_SETFL, flags | O_NONBLOCK | O_CLOEXEC)) == -1 && errno == EINTR) ;
-  if (rci == -1) {
+static iwrc _fd_make_non_blocking(iwn_fd_t fd) {
+  if (iwn_socket_set_nonblock(fd, true) != 0) {
     return iwrc_set_errno(IW_ERROR_ERRNO, errno);
   }
   return 0;
@@ -1090,7 +1086,7 @@ static void _proxy_connect_check_timeout(void *d) {
     proxy->fd_timeout = -1;
     if (!proxy->connected) {
       iwlog_warn("Proxy | Connection timeout %s on timeout %u sec", proxy->url_raw, proxy->timeout_connect_sec);
-      int fd = proxy->fd;
+      iwn_fd_t fd = proxy->fd;
       if (fd > -1) {
         iwn_poller_remove(client->poller, fd);
       }
@@ -1103,6 +1099,7 @@ static void _proxy_connect_check_cancel(void *d) {
   struct client *client = d;
   if (client) {
     client->proxy.fd_timeout = -1;
+    _client_unref(client);
   }
 }
 
@@ -1112,12 +1109,12 @@ static void _proxy_endpoint_on_dispose(const struct iwn_poller_task *t) {
     client->proxy.connected = false;
     client->proxy.disconnected = true;
     client->proxy.fd = -1;
-    int fd = client->fd;
+    iwn_fd_t fd = client->fd;
     if (fd > -1) { // Flush rest of buffers if any
       iwn_poller_arm_events(t->poller, fd, IWN_POLLOUT);
     }
     fd = client->proxy.fd_timeout;
-    if (fd > -1) { // Close timeout checker
+    if (fd != -1) { // Close timeout checker
       iwn_poller_remove(t->poller, fd);
     }
     _client_unref(client);
@@ -1128,7 +1125,10 @@ static iwrc _proxy_to_endpoint_write_lk(struct client *client) {
   iwrc rc = 0;
   struct proxy *proxy = &client->proxy;
   while (iwxstr_size(proxy->to_endpoint_buf)) {
-    ssize_t rci = write(proxy->fd, iwxstr_ptr(proxy->to_endpoint_buf), iwxstr_size(proxy->to_endpoint_buf));
+    ssize_t rci = iwn_socket_send(proxy->fd,
+                                  iwxstr_ptr(proxy->to_endpoint_buf),
+                                  iwxstr_size(proxy->to_endpoint_buf),
+                                  IWN_MSG_NOSIGNAL);
     if (rci == -1) {
       if (errno == EINTR) {
         continue;
@@ -1150,7 +1150,7 @@ static iwrc _proxy_from_endpoint_read_lk(struct client *client) {
   iwrc rc = 0;
   while (!rc) {
     char buf[1024];
-    ssize_t rci = read(client->proxy.fd, buf, sizeof(buf));
+    ssize_t rci = iwn_socket_recv(client->proxy.fd, buf, sizeof(buf), 0);
     if (rci == -1) {
       if (errno == EINTR) {
         continue;
@@ -1178,22 +1178,14 @@ static int64_t _proxy_endpoint_on_ready(const struct iwn_poller_task *t, uint32_
 
   if (!proxy->connected) {
     struct sockaddr_storage sa = { 0 };
-    socklen_t sa_len = sizeof(sa);
-    if (getpeername(t->fd, (void*) &sa, &sa_len) == 0) {
+    iwn_socklen_t sa_len = sizeof(sa);
+    if (iwn_socket_getpeername(t->fd, (void*) &sa, &sa_len) == 0) {
       proxy->connected = true;
       arm_client |= IWN_POLLIN;
       ret |= IWN_POLLOUT;
     } else {
-      char ch;
-      proxy->fd = -1;
-      if (read(proxy->fd, &ch, 1) == -1) {
-        proxy->rc = iwrc_set_errno(IW_ERROR_IO_ERRNO, errno);
-        iwlog_ecode_error(proxy->rc, "Proxy | Connection to the proxy endpoint: %s failed", proxy->url_raw);
-      }
-      int fd = proxy->fd_timeout;
-      if (fd > -1) { // Cancel connection timeout watcher
-        iwn_poller_remove(t->poller, fd);
-      }
+      proxy->rc = iwrc_set_errno(IW_ERROR_IO_ERRNO, errno);
+      iwlog_ecode_error(proxy->rc, "Proxy | Connection to the proxy endpoint: %s failed", proxy->url_raw);
       return -1;
     }
   }
@@ -1236,7 +1228,8 @@ finish:
 
 static iwrc _proxy_endpoint_connect(struct client *client) {
   iwrc rc = 0;
-  int rci = 0, fd = -1;
+  int rci = 0;
+  iwn_fd_t fd = -1;
 
   struct proxy *proxy = &client->proxy;
   if (proxy->fd > -1) {
@@ -1259,7 +1252,8 @@ static iwrc _proxy_endpoint_connect(struct client *client) {
     return rc;
   }
 
-  for (p = si; p; p = p->ai_next) {
+  p = 0;
+  while ((p = iwn_socket_addr_next(si, p))) {
     char saddr[INET6_ADDRSTRLEN + 50];
     struct sockaddr *sa = p->ai_addr;
     void *addr = 0;
@@ -1279,9 +1273,10 @@ static iwrc _proxy_endpoint_connect(struct client *client) {
       goto finish;
     }
 
-    fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+    fd = iwn_socket_new(p->ai_family, p->ai_socktype, p->ai_protocol);
     if (fd == -1) {
-      iwlog_warn("Proxy | Error opening socket %s:%d %s %s", proxy->url.host, proxy->url.port, saddr, strerror(errno));
+      iwlog_warn("Proxy | Error opening socket %s:%d %s %s", proxy->url.host, proxy->url.port, saddr,
+                 strerror(errno));
       continue;
     }
 
@@ -1290,17 +1285,17 @@ static iwrc _proxy_endpoint_connect(struct client *client) {
 #ifdef TCP_SYNCNT
     if (proxy->timeout_connect_sec == 0) { // Apply 7s default timeout on Linux
       int syn_ret = 2;                     // Send a total of 3 SYN packets
-      setsockopt(fd, IPPROTO_TCP, TCP_SYNCNT, &syn_ret, sizeof(syn_ret));
+      iwn_socket_setsockopt(fd, IPPROTO_TCP, TCP_SYNCNT, &syn_ret, sizeof(syn_ret));
     }
 #endif
 
     do {
-      rci = connect(fd, p->ai_addr, p->ai_addrlen);
+      rci = iwn_socket_connect(fd, p->ai_addr, p->ai_addrlen);
     } while (rci == -1 && errno == EINTR);
 
     if (rci == -1 && errno != EAGAIN && errno != EINPROGRESS) {
       iwlog_warn("Proxy | Error connecting %s %s %s", proxy->url_raw, saddr, strerror(errno));
-      close(fd), fd = -1;
+      iwn_socket_close(fd), fd = -1;
       continue;
     }
     break;
@@ -1313,7 +1308,7 @@ static iwrc _proxy_endpoint_connect(struct client *client) {
   }
 
   ++client->refs;
-
+  proxy->fd = fd;
   rc = iwn_poller_add(&(struct iwn_poller_task) {
     .fd = fd,
     .user_data = client,
@@ -1325,11 +1320,10 @@ static iwrc _proxy_endpoint_connect(struct client *client) {
     .events_mod = IWN_POLLET,
   });
   if (rc) {
+    proxy->fd = -1;
     _client_unref(client);
     goto finish;
   }
-
-  proxy->fd = fd;
 
   if (proxy->timeout_connect_sec) {
     ++client->refs;
@@ -1352,7 +1346,7 @@ finish:
   freeaddrinfo(si);
   if (rc) {
     if (fd > -1) {
-      close(fd);
+      iwn_socket_close(fd);
     }
   }
 
@@ -1363,7 +1357,10 @@ static iwrc _proxy_to_client_write_lk(struct client *client) {
   iwrc rc = 0;
   struct proxy *proxy = &client->proxy;
   while (iwxstr_size(proxy->from_endpoint_buf)) {
-    ssize_t rci = write(client->fd, iwxstr_ptr(proxy->from_endpoint_buf), iwxstr_size(proxy->from_endpoint_buf));
+    ssize_t rci = iwn_socket_send(client->fd,
+                                  iwxstr_ptr(proxy->from_endpoint_buf),
+                                  iwxstr_size(proxy->from_endpoint_buf),
+                                  IWN_MSG_NOSIGNAL);
     if (rci == -1) {
       if (errno == EINTR) {
         continue;
@@ -1385,7 +1382,7 @@ static iwrc _proxy_from_client_read_lk(struct client *client) {
   iwrc rc = 0;
   while (!rc) {
     char buf[1024];
-    ssize_t rci = read(client->fd, buf, sizeof(buf));
+    ssize_t rci = iwn_socket_recv(client->fd, buf, sizeof(buf), 0);
     if (rci == -1) {
       if (errno == EINTR) {
         continue;
@@ -1427,17 +1424,18 @@ static int64_t _proxy_client_on_ready(struct iwn_poller_adapter *pa, void *user_
   }
 
   pthread_mutex_lock(&proxy->mtx);
-  if (proxy->connected && iwxstr_size(proxy->to_endpoint_buf)) {
-    arm_endpoint |= IWN_POLLOUT;
-  }
   if (!proxy->channel_buf_max_size || iwxstr_size(proxy->to_endpoint_buf) < proxy->channel_buf_max_size) {
     ret |= IWN_POLLIN;
+  }
+  if (iwxstr_size(proxy->to_endpoint_buf)) {
+    // Also keeps waiting for the connect completion while the connection is in progress.
+    arm_endpoint |= IWN_POLLOUT;
   }
   if (iwxstr_size(proxy->from_endpoint_buf)) {
     ret |= IWN_POLLOUT;
   } else if (proxy->disconnected) {
     ret = -1;
-  } else {
+  } else if (proxy->connected) {
     arm_endpoint |= IWN_POLLIN;
   }
   pthread_mutex_unlock(&proxy->mtx);
@@ -1913,12 +1911,12 @@ static void _client_on_poller_adapter_dispose(struct iwn_poller_adapter *pa, voi
   _client_unref(client);
 }
 
-static iwrc _client_accept(struct server *server, int fd, struct sockaddr_storage *sockaddr) {
+static iwrc _client_accept(struct server *server, iwn_fd_t fd, struct sockaddr_storage *sockaddr) {
   iwrc rc = 0;
   struct iwpool *pool = iwpool_create_empty();
   if (!pool) {
     rc = iwrc_set_errno(IW_ERROR_ALLOC, errno);
-    close(fd);
+    iwn_socket_close(fd);
     return rc;
   }
   struct client *client = iwpool_calloc(sizeof(*client), pool);
@@ -1957,9 +1955,7 @@ static iwrc _client_accept(struct server *server, int fd, struct sockaddr_storag
   RCC(rc, finish, _server_ref(server, &client->server));
   client->request.server_user_data = client->server->spec.user_data;
 
-  int flags = fcntl(fd, F_GETFL, 0);
-  RCN(finish, flags);
-  RCN(finish, fcntl(fd, F_SETFL, flags | O_NONBLOCK));
+  RCC(rc, finish, _fd_make_non_blocking(fd));
 
   struct iwn_tls_server_config *tls_config = 0;
   pthread_mutex_lock(&server->mtx_ssl);
@@ -1990,7 +1986,7 @@ static iwrc _client_accept(struct server *server, int fd, struct sockaddr_storag
 
 finish:
   if (rc) {
-    close(fd);
+    iwn_socket_close(fd);
     if (client) {
       _client_unref(client);
     } else {
@@ -2883,18 +2879,18 @@ static void _server_destroy(struct server *server) {
 
 static int64_t _server_on_ready(const struct iwn_poller_task *t, uint32_t events) {
   struct server *server = t->user_data;
-  int client_fd = 0;
+  iwn_fd_t client_fd = 0;
   struct sockaddr_storage sockaddr = { 0 };
-  socklen_t sockaddr_len = sizeof(sockaddr);
+  iwn_socklen_t sockaddr_len = sizeof(sockaddr);
 
   do {
-    client_fd = accept(t->fd, (struct sockaddr*) &sockaddr, &sockaddr_len);
+    client_fd = iwn_socket_accept(t->fd, (struct sockaddr*) &sockaddr, &sockaddr_len);
     if (client_fd == -1) {
       break;
     }
     iwrc rc = _client_accept(server, client_fd, &sockaddr);
     if (rc) {
-      iwlog_ecode_error(rc, "Failed to initiate client connection fd: %d", client_fd);
+      iwlog_ecode_error(rc, "Failed to initiate client connection fd: %lld", (long long) client_fd);
     }
   } while (1);
 
@@ -2907,7 +2903,7 @@ static iwrc _server_ref(struct server *server, struct server **out) {
   if (server->refs == 0) {
     *out = 0;
     rc = IW_ERROR_ASSERTION;
-    iwlog_ecode_error(rc, "Server instance fd: %d is already disposed", server->fd);
+    iwlog_ecode_error(rc, "Server instance fd: %lld is already disposed", (long long) server->fd);
     assert(server->refs);
   } else {
     *out = server;
@@ -3165,7 +3161,7 @@ static void _probe_ssl_set(struct iwn_poller *p, void *slot_data, void *fn_data)
     if (ssl->certs_len < 0) {
       server->spec.ssl.certs_len = strlen(ssl->certs);
     }
-    server->spec.ssl.certs = strndup(ssl->certs, server->spec.ssl.certs_len);
+    server->spec.ssl.certs = iwu_strndup(ssl->certs, server->spec.ssl.certs_len);
   } else {
     server->spec.ssl.certs = 0;
   }
@@ -3173,7 +3169,7 @@ static void _probe_ssl_set(struct iwn_poller *p, void *slot_data, void *fn_data)
     if (ssl->private_key_len < 0) {
       server->spec.ssl.private_key_len = strlen(ssl->private_key);
     }
-    server->spec.ssl.private_key = strndup(ssl->private_key, server->spec.ssl.private_key_len);
+    server->spec.ssl.private_key = iwu_strndup(ssl->private_key, server->spec.ssl.private_key_len);
   } else {
     server->spec.ssl.private_key = 0;
   }
@@ -3198,7 +3194,7 @@ static void _probe_ssl_set(struct iwn_poller *p, void *slot_data, void *fn_data)
 
 bool iwn_http_server_ssl_set(
   struct iwn_poller                     *poller,
-  int                                    server_fd,
+  iwn_fd_t                               server_fd,
   const struct iwn_http_server_ssl_spec *ssl) {
   if (!poller || !ssl) {
     return false;
@@ -3206,7 +3202,7 @@ bool iwn_http_server_ssl_set(
   return iwn_poller_probe(poller, server_fd, _probe_ssl_set, (void*) ssl);
 }
 
-iwrc iwn_http_server_create(const struct iwn_http_server_spec *spec_, int *out_fd) {
+iwrc iwn_http_server_create(const struct iwn_http_server_spec *spec_, iwn_fd_t *out_fd) {
   iwrc rc = 0;
   if (out_fd) {
     *out_fd = -1;
@@ -3279,13 +3275,13 @@ iwrc iwn_http_server_create(const struct iwn_http_server_spec *spec_, int *out_f
     if (spec->ssl.certs_len < 0) {
       spec->ssl.certs_len = strlen(spec->ssl.certs);
     }
-    RCA(spec->ssl.certs = strndup(spec->ssl.certs, spec->ssl.certs_len), finish);
+    RCA(spec->ssl.certs = iwu_strndup(spec->ssl.certs, spec->ssl.certs_len), finish);
   }
   if (spec->ssl.private_key) {
     if (spec->ssl.private_key_len < 0) {
       spec->ssl.private_key_len = strlen(spec->ssl.private_key);
     }
-    RCA(spec->ssl.private_key = strndup(spec->ssl.private_key, spec->ssl.private_key_len), finish);
+    RCA(spec->ssl.private_key = iwu_strndup(spec->ssl.private_key, spec->ssl.private_key_len), finish);
   }
   if (server->https) {
     // Parse certificates and the private key once for all accepted connections.
@@ -3332,18 +3328,19 @@ iwrc iwn_http_server_create(const struct iwn_http_server_spec *spec_, int *out_f
     }
 
     optval = 1;
-    for (rp = result; rp; rp = rp->ai_next) {
-      task.fd = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
+    rp = 0;
+    while ((rp = iwn_socket_addr_next(result, rp))) {
+      task.fd = iwn_socket_new(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
       server->fd = task.fd;
       if (task.fd < 0) {
         continue;
       }
-      fcntl(task.fd, F_SETFD, FD_CLOEXEC);
-      setsockopt(task.fd, SOL_SOCKET, SO_REUSEADDR, &optval, sizeof(optval));
-      if (bind(task.fd, rp->ai_addr, rp->ai_addrlen) == 0) {
+      iwn_socket_set_cloexec(task.fd);
+      iwn_socket_setsockopt(task.fd, SOL_SOCKET, SO_REUSEADDR, &optval, sizeof(optval));
+      if (iwn_socket_bind(task.fd, rp->ai_addr, rp->ai_addrlen) == 0) {
         break;
       }
-      close(task.fd);
+      iwn_socket_close(task.fd);
     }
 
     freeaddrinfo(result);
@@ -3353,6 +3350,7 @@ iwrc iwn_http_server_create(const struct iwn_http_server_spec *spec_, int *out_f
       goto finish;
     }
   } else { // Unix socket file
+#ifndef _WIN32
     struct sockaddr_un saddr = {
       .sun_family = AF_UNIX,
     };
@@ -3382,10 +3380,21 @@ iwrc iwn_http_server_create(const struct iwn_http_server_spec *spec_, int *out_f
     RCN(finish, task.fd = socket(AF_UNIX, SOCK_STREAM, 0));
     server->fd = task.fd;
     RCN(finish, bind(task.fd, (void*) &saddr, sizeof(saddr)));
+#else
+    rc = IW_ERROR_NOT_IMPLEMENTED;
+    iwlog_ecode_error2(rc, "Unix domain sockets are not supported on Windows");
+    goto finish;
+#endif
   }
 
-  RCN(finish, optval = fcntl(task.fd, F_GETFL, 0));
-  RCN(finish, fcntl(task.fd, F_SETFL, optval | O_NONBLOCK));
+  rc = _fd_make_non_blocking(task.fd);
+  if (!rc && iwn_socket_listen(task.fd, spec->socket_queue_size) == -1) {
+    rc = iwrc_set_errno(IW_ERROR_ERRNO, errno);
+  }
+  if (rc) {
+    iwn_socket_close(task.fd);
+    goto finish;
+  }
 
   server->server.listen = spec->listen;
   server->server.fd = task.fd;
@@ -3394,14 +3403,8 @@ iwrc iwn_http_server_create(const struct iwn_http_server_spec *spec_, int *out_f
 
   rc = iwn_poller_add(&task);
   if (rc) {
-    close(task.fd);
+    iwn_socket_close(task.fd);
     goto finish;
-  }
-
-  if (listen(task.fd, spec->socket_queue_size) == -1) {
-    rc = iwrc_set_errno(IW_ERROR_ERRNO, errno);
-    iwn_poller_remove(task.poller, task.fd);
-    return rc;
   }
 
 finish:

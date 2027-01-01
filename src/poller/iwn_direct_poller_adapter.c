@@ -1,14 +1,10 @@
 #include "iwn_direct_poller_adapter.h"
+#include "iwn_socket.h"
 
 #include <iowow/iwlog.h>
 
 #include <stdlib.h>
 #include <errno.h>
-#include <unistd.h>
-
-#if defined(SO_NOSIGPIPE)
-#include <sys/socket.h>
-#endif
 
 struct pa {
   struct iwn_poller_adapter     b;
@@ -24,14 +20,24 @@ static iwrc _arm(struct iwn_poller_adapter *a, uint32_t events) {
   return iwn_poller_arm_events(a->poller, a->fd, events);
 }
 
-static ssize_t _read(struct iwn_poller_adapter *a, uint8_t *buf, size_t len) {
+static ssize_t _pa_read(struct iwn_poller_adapter *a, uint8_t *buf, size_t len) {
+#ifdef _WIN32
+  return iwn_socket_recv(a->fd, buf, len, 0);
+#else
   return read(a->fd, buf, len);
+#endif
 }
 
-static ssize_t _write(struct iwn_poller_adapter *a, const uint8_t *buf, size_t len) {
-#ifdef MSG_NOSIGNAL
-  return send(a->fd, buf, len, MSG_NOSIGNAL);
+static ssize_t _pa_write(struct iwn_poller_adapter *a, const uint8_t *buf, size_t len) {
+#ifdef _WIN32
+  return iwn_socket_send(a->fd, buf, len, IWN_MSG_NOSIGNAL);
 #else
+#ifdef MSG_NOSIGNAL
+  ssize_t n = send(a->fd, buf, len, MSG_NOSIGNAL);
+  if (n != -1 || errno != ENOTSOCK) {
+    return n;
+  }
+#endif
   return write(a->fd, buf, len);
 #endif
 }
@@ -57,7 +63,7 @@ static void _on_dispose(const struct iwn_poller_task *t) {
 
 iwrc iwn_direct_poller_adapter(
   struct iwn_poller            *p,
-  int                           fd,
+  iwn_fd_t                      fd,
   iwn_on_poller_adapter_event   on_event,
   iwn_on_poller_adapter_dispose on_dispose,
   void                         *user_data,
@@ -73,14 +79,14 @@ iwrc iwn_direct_poller_adapter(
   {
     // Apple platforms have no MSG_NOSIGNAL: suppress SIGPIPE on the socket.
     int one = 1;
-    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+    iwn_socket_setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
   }
 #endif
   a->b.fd = fd;
   a->b.user_data = user_data;
   a->b.poller = p;
-  a->b.read = _read;
-  a->b.write = _write;
+  a->b.read = _pa_read;
+  a->b.write = _pa_write;
   a->b.arm = _arm;
   a->b.get_protocol_name = _get_protocol_name;
   a->b.has_pending_write_bytes = _has_pending_write_bytes;

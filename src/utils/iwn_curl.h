@@ -221,7 +221,7 @@ static iwrc xcurlreq_query_add_printf(
   struct xcurlreq *data,
   const char      *name,
   const char      *format,
-  ...)  __attribute__((format(__printf__, 4, 5)));
+  ...)  __attribute__((format(IW_PRINTF_FORMAT, 4, 5)));
 
 static iwrc xcurlreq_query_add_printf(
   CURL            *curl,
@@ -290,7 +290,7 @@ static iwrc xcurlreq_add_printf(
   struct xcurlreq *data,
   const char      *name,
   const char      *format,
-  ...)  __attribute__((format(__printf__, 4, 5)));
+  ...)  __attribute__((format(IW_PRINTF_FORMAT, 4, 5)));
 
 static iwrc xcurlreq_add_printf(
   CURL            *curl,
@@ -344,7 +344,7 @@ static void xcurlreq_hdr_add_printf_va(struct xcurlreq *req, const char *name, c
 
 static void xcurlreq_hdr_add_printf(
   struct xcurlreq *req, const char *name, const char *format,
-  ...) __attribute__((format(__printf__, 3, 4)));
+  ...) __attribute__((format(IW_PRINTF_FORMAT, 3, 4)));
 
 static void xcurlreq_hdr_add_printf(
   struct xcurlreq *req, const char *name, const char *format,

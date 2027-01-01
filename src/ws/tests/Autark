@@ -12,9 +12,9 @@ foreach {
   OBJ
   ${CC_OBJS}
   run {
-    exec { ${CC} ${OBJ} ${LDFLAGS_TEST} -o %{${OBJ}} }
+    exec { ${CC} ${OBJ} ${LDFLAGS_TEST} -o ^{%{${OBJ}} ${TEST_EXE}} }
     consumes { ${LIBIWNET_A} ${OBJ} }
-    produces { %{${OBJ}} }
+    produces { ^{%{${OBJ}} ${TEST_EXE}} }
   }
 }
 
@@ -32,9 +32,9 @@ if { ${IWNET_RUN_TESTS}
   }
 
   run {
-    exec { ${CC} ${TOOLS_OBJS} ${LDFLAGS_TEST} -o ws_server1 }
-    produces { ws_server1 }
-    consumes { ${TOOLS_OBJS} }
+    exec { ${CC} ${TOOLS_OBJS} ${LDFLAGS_TEST} -o ^{ws_server1 ${TEST_EXE}} }
+    produces { ^{ws_server1 ${TEST_EXE}} }
+    consumes { ${TOOLS_OBJS} ${LIBIWNET_A} }
   }
 
   foreach {
@@ -42,8 +42,8 @@ if { ${IWNET_RUN_TESTS}
     ${CC_OBJS}
     run {
       always
-      shell { %{${OBJ}} }
-      consumes { ws_server1 %{${OBJ}} }
+      shell { ${TEST_RUNNER} ^{%{${OBJ}} ${TEST_EXE}} }
+      consumes { ^{ws_server1 ${TEST_EXE}} ${OBJ} }
     }
   }
 
@@ -58,20 +58,22 @@ if { ${IWNET_RUN_TESTS}
   # TLS client reconnects reuse the CA certificates parsed once per client.
   run {
     always
-    shell { ./ws_client_test4 -- --ssl }
-    consumes { ws_server1 ws_client_test4 }
+    shell { ${TEST_RUNNER} ^{./ws_client_test4 ${TEST_EXE}} -- --ssl }
+    consumes { ^{ws_server1 ${TEST_EXE}} ^{ws_client_test4 ${TEST_EXE}} }
   }
 
   if { ${IWN_ENABLE_S2N}
     run {
       always
       shell { IWN_TEST_TLS=s2n ./ws_client_test4 -- --ssl }
-      consumes { ws_server1 ws_client_test4 }
+      consumes { ^{ws_server1 ${TEST_EXE}} ^{ws_client_test4 ${TEST_EXE}} }
     }
   }
 
-  run {
-    always
-    shell { ./ws_client_test1 -- --listen socket:///tmp/ws_server1.socket }
+  if { !defined { SYSTEM_WINDOWS }
+    run {
+      always
+      shell { ./ws_client_test1 -- --listen socket:///tmp/ws_server1.socket }
+    }
   }
 }

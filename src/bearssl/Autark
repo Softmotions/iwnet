@@ -300,9 +300,7 @@ set {
   bearssl/tools/keys.c
   bearssl/tools/names.c
   bearssl/tools/skey.c
-  bearssl/tools/sslio.c
   bearssl/tools/ta.c
-  bearssl/tools/twrch.c
   bearssl/tools/vector.c
   bearssl/tools/verify.c
   bearssl/tools/xmem.c
@@ -353,6 +351,7 @@ set {
   bearssl/bre_pool.h
   bearssl/bre_utils.h
   bearssl/brssl.h
+  bearssl/vtables.h
 }
 
 set {

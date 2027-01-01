@@ -6,7 +6,7 @@ IW_EXTERN_C_START;
 
 IW_EXPORT iwrc iwn_direct_poller_adapter(
   struct iwn_poller            *p,
-  int                           fd,
+  iwn_fd_t                      fd,
   iwn_on_poller_adapter_event   on_event,
   iwn_on_poller_adapter_dispose on_dispose,
   void                         *user_data,

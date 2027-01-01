@@ -1,6 +1,7 @@
 #include "iwnet.h"
 #include "iwn_brssl_poller_adapter.h"
 #include "iwn_tls_config.h"
+#include "iwn_socket.h"
 
 #include "bearssl/brssl.h"
 #include <iowow/iwlog.h>
@@ -9,11 +10,6 @@
 #include <stdlib.h>
 #include <errno.h>
 #include <pthread.h>
-#include <unistd.h>
-
-#if defined(SO_NOSIGPIPE)
-#include <sys/socket.h>
-#endif
 
 struct x509_client_context {
   const br_x509_class    *vtable;
@@ -68,7 +64,7 @@ static void _init(void) {
   }
 }
 
-static ssize_t _read(struct iwn_poller_adapter *pa, uint8_t *data, size_t len) {
+static ssize_t _pa_read(struct iwn_poller_adapter *pa, uint8_t *data, size_t len) {
   struct pa *a = (void*) pa;
   br_ssl_engine_context *cc = a->eng;
   size_t tor = len;
@@ -91,7 +87,7 @@ static ssize_t _read(struct iwn_poller_adapter *pa, uint8_t *data, size_t len) {
   }
 }
 
-static ssize_t _write(struct iwn_poller_adapter *pa, const uint8_t *data, size_t len) {
+static ssize_t _pa_write(struct iwn_poller_adapter *pa, const uint8_t *data, size_t len) {
   struct pa *a = (void*) pa;
   br_ssl_engine_context *cc = a->eng;
   size_t tow = len;
@@ -133,11 +129,7 @@ static void _on_dispose(const struct iwn_poller_task *t) {
 
 static int _write_fd(struct pa *a, const unsigned char *buf, size_t len) {
   while (1) {
-#ifdef MSG_NOSIGNAL
-    ssize_t wlen = send(a->b.fd, buf, len, MSG_NOSIGNAL);
-#else
-    ssize_t wlen = write(a->b.fd, buf, len);
-#endif
+    ssize_t wlen = iwn_socket_send(a->b.fd, buf, len, IWN_MSG_NOSIGNAL);
     if (wlen < 0 && errno == EINTR) {
       continue;
     }
@@ -147,7 +139,7 @@ static int _write_fd(struct pa *a, const unsigned char *buf, size_t len) {
 
 static int _read_fd(struct pa *a, unsigned char *buf, size_t len) {
   while (1) {
-    ssize_t rlen = read(a->b.fd, buf, len);
+    ssize_t rlen = iwn_socket_recv(a->b.fd, buf, len, 0);
     if (rlen < 0 && errno == EINTR) {
       continue;
     }
@@ -464,13 +456,13 @@ static iwrc _server_adapter_create(const struct iwn_tls_server_poller_adapter_sp
   {
     // Apple platforms have no MSG_NOSIGNAL: suppress SIGPIPE on the socket.
     int one = 1;
-    setsockopt(spec->fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+    iwn_socket_setsockopt(spec->fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
   }
 #endif
   a->b.fd = spec->fd;
   a->b.poller = spec->poller;
-  a->b.read = _read;
-  a->b.write = _write;
+  a->b.read = _pa_read;
+  a->b.write = _pa_write;
   a->b.arm = _arm;
   a->b.get_protocol_name = _get_protocol_name;
   a->b.has_pending_write_bytes = _has_pending_write_bytes;
@@ -784,8 +776,8 @@ static iwrc _client_adapter_create(const struct iwn_tls_client_poller_adapter_sp
   a->is_client = true;
   a->b.fd = spec->fd;
   a->b.poller = spec->poller;
-  a->b.read = _read;
-  a->b.write = _write;
+  a->b.read = _pa_read;
+  a->b.write = _pa_write;
   a->b.arm = _arm;
   a->b.get_protocol_name = _get_protocol_name;
   a->b.has_pending_write_bytes = _has_pending_write_bytes;

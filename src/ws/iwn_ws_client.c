@@ -1,6 +1,8 @@
 #include "iwn_ws_client.h"
 
 #include "iwn_poller.h"
+#include "iwn_socket.h"
+#include "iwn_random.h"
 #include "poller/iwn_direct_poller_adapter.h"
 #include "ssl/iwn_tls_poller_adapter.h"
 #include "ssl/iwn_tls_config.h"
@@ -22,17 +24,16 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <errno.h>
-#include <unistd.h>
-#include <fcntl.h>
-#include <arpa/inet.h>
 #include <assert.h>
 #include <string.h>
+#ifndef _WIN32
+#include <unistd.h>
+#include <fcntl.h>
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/un.h>
-#include <netdb.h>
 #include <netinet/tcp.h>
-#include <netinet/in.h>
+#endif
 
 #define _STATE_HANDSHAKE_SEND 0x01U
 #define _STATE_HANDSHAKE_RECV 0x02U
@@ -55,10 +56,10 @@ struct iwn_ws_client {
   struct iwxstr  *output;
   struct iwxstr  *input;
   pthread_mutex_t mtx;
-  int     port;
-  int     fd;
-  uint8_t state;
-  uint8_t flags;
+  int      port;
+  iwn_fd_t fd;
+  uint8_t  state;
+  uint8_t  flags;
   atomic_uchar  reconnect_attempt;
   volatile bool close_cas;
   volatile bool dispose_cas;
@@ -98,20 +99,14 @@ static void _ws_destroy(struct iwn_ws_client *ws) {
   }
 }
 
-static iwrc _fd_make_non_blocking(int fd) {
-  int rci, flags;
-  while ((flags = fcntl(fd, F_GETFL, 0)) == -1 && errno == EINTR) ;
-  if (flags == -1) {
-    return iwrc_set_errno(IW_ERROR_ERRNO, errno);
-  }
-  while ((rci = fcntl(fd, F_SETFL, flags | O_NONBLOCK)) == -1 && errno == EINTR) ;
-  if (rci == -1) {
+static iwrc _fd_make_non_blocking(iwn_fd_t fd) {
+  if (iwn_socket_set_nonblock(fd, true) != 0) {
     return iwrc_set_errno(IW_ERROR_ERRNO, errno);
   }
   return 0;
 }
 
-static iwrc _connect(struct iwn_ws_client *ws, bool async, int *out_fd) {
+static iwrc _connect(struct iwn_ws_client *ws, bool async, iwn_fd_t *out_fd) {
   assert(out_fd);
   *out_fd = -1;
 
@@ -120,7 +115,8 @@ static iwrc _connect(struct iwn_ws_client *ws, bool async, int *out_fd) {
   char *port = nbuf;
 
   iwrc rc = 0;
-  int fd = -1, rci;
+  iwn_fd_t fd = -1;
+  int rci;
 
   struct addrinfo *si = 0, *p = 0, hints = {
     .ai_family = PF_UNSPEC,
@@ -134,7 +130,7 @@ static iwrc _connect(struct iwn_ws_client *ws, bool async, int *out_fd) {
       return WS_ERROR_PEER_CONNECT;
     }
 
-    for (p = si; p; p = p->ai_next) {
+    while ((p = iwn_socket_addr_next(si, p))) {
       char saddr[INET6_ADDRSTRLEN + 50];
       struct sockaddr *sa = p->ai_addr;
       void *addr = 0;
@@ -154,7 +150,7 @@ static iwrc _connect(struct iwn_ws_client *ws, bool async, int *out_fd) {
         goto finish;
       }
 
-      fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+      fd = iwn_socket_new(p->ai_family, p->ai_socktype, p->ai_protocol);
       if (fd < 0) {
         iwlog_warn("ws | Error opening socket %s:%s %s %s", ws->host, port, saddr, strerror(errno));
         continue;
@@ -165,7 +161,7 @@ static iwrc _connect(struct iwn_ws_client *ws, bool async, int *out_fd) {
       }
 
       do {
-        rci = connect(fd, p->ai_addr, p->ai_addrlen);
+        rci = iwn_socket_connect(fd, p->ai_addr, p->ai_addrlen);
       } while (rci == -1 && errno == EINTR);
 
       if (rci == -1) {
@@ -173,13 +169,14 @@ static iwrc _connect(struct iwn_ws_client *ws, bool async, int *out_fd) {
           if (!ws->quiet) {
             iwlog_warn("ws | Error connecting %s:%s %s %s", ws->host, port, saddr, strerror(errno));
           }
-          close(fd), fd = -1;
+          iwn_socket_close(fd), fd = -1;
           continue;
         }
       }
       break;
     }
   } else {
+#ifndef _WIN32
     RCN(finish, fd = socket(AF_UNIX, SOCK_STREAM, 0));
 
     struct sockaddr_un saddr = {
@@ -204,9 +201,14 @@ static iwrc _connect(struct iwn_ws_client *ws, bool async, int *out_fd) {
       close(fd), fd = -1;
       goto finish;
     }
+#else
+    rc = IW_ERROR_NOT_IMPLEMENTED;
+    iwlog_ecode_error(rc, "ws | Unix domain sockets are not supported on Windows");
+    goto finish;
+#endif
   }
 
-  if (!INVALIDHANDLE(fd)) {
+  if (fd > -1) {
     *out_fd = fd;
   } else {
     rc = WS_ERROR_PEER_CONNECT;
@@ -218,7 +220,7 @@ finish:
   }
   if (rc) {
     if (fd > -1) {
-      close(fd);
+      iwn_socket_close(fd);
     }
   } else if (!async) { // Make socket non-blocking after connection established
     rc = _fd_make_non_blocking(fd);
@@ -226,9 +228,9 @@ finish:
   return rc;
 }
 
-static iwrc _make_tcp_nodelay(int fd) {
+static iwrc _make_tcp_nodelay(iwn_fd_t fd) {
   int val = 1;
-  if (setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &val, (socklen_t) sizeof(val)) == -1) {
+  if (iwn_socket_setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &val, (iwn_socklen_t) sizeof(val)) == -1) {
     return iwrc_set_errno(IW_ERROR_ERRNO, errno);
   } else {
     return 0;
@@ -324,16 +326,7 @@ static iwrc _handshake_write_client_key_b64(char out[32]) {
   size_t len;
   iwrc rc = 0;
   unsigned char buf[16];
-  FILE *f = fopen("/dev/urandom", "r");
-  if (!f) {
-    return iwrc_set_errno(IW_ERROR_IO_ERRNO, errno);
-  }
-  if (fread(buf, sizeof(buf), 1, f) != 1) {
-    fclose(f);
-    rc = IW_ERROR_IO_ERRNO;
-    goto finish;
-  }
-  fclose(f);
+  RCC(rc, finish, iwn_random_fill((char*) buf, sizeof(buf), false));
 
   if (!iwn_base64_encode(out, 32, &len, buf, sizeof(buf), base64_VARIANT_ORIGINAL)) {
     rc = IW_ERROR_FAIL;
@@ -589,8 +582,8 @@ static iwrc _ws_connect(struct iwn_ws_client *ws) {
 finish:
   if (rc) {
     if (ws->fd > -1) {
-      shutdown(ws->fd, SHUT_RDWR);
-      close(ws->fd);
+      iwn_socket_shutdown(ws->fd, SHUT_RDWR);
+      iwn_socket_close(ws->fd);
       ws->fd = -1;
     }
   }
@@ -701,7 +694,7 @@ static void _write_fd_probe(struct iwn_poller *p, void *slot_user_data, void *fn
   ctx->ret = _write(ws, ctx->buf, ctx->buf_len, ctx->opc);
 }
 
-static bool _write_fd(struct iwn_poller *p, int fd, const void *buf, size_t buf_len, enum wslay_opcode opc) {
+static bool _write_fd(struct iwn_poller *p, iwn_fd_t fd, const void *buf, size_t buf_len, enum wslay_opcode opc) {
   struct write_fd_ctx ctx = {
     .buf = buf,
     .buf_len = buf_len,
@@ -715,7 +708,7 @@ bool iwn_ws_client_write_text(struct iwn_ws_client *ws, const void *buf, size_t 
   return _write(ws, buf, buf_len, WSLAY_TEXT_FRAME);
 }
 
-bool iwn_ws_client_write_text_fd(struct iwn_poller *p, int fd, const void *buf, size_t buf_len) {
+bool iwn_ws_client_write_text_fd(struct iwn_poller *p, iwn_fd_t fd, const void *buf, size_t buf_len) {
   return _write_fd(p, fd, buf, buf_len, WSLAY_TEXT_FRAME);
 }
 
@@ -731,7 +724,7 @@ bool iwn_ws_client_write_json(struct iwn_ws_client *ws, struct jbl_node *json) {
   return rv;
 }
 
-bool iwn_ws_client_write_json_fd(struct iwn_poller *p, int fd, struct jbl_node *json) {
+bool iwn_ws_client_write_json_fd(struct iwn_poller *p, iwn_fd_t fd, struct jbl_node *json) {
   bool rv = false;
   struct iwxstr *xstr = iwxstr_create_empty();
   if (xstr) {
@@ -747,7 +740,7 @@ bool iwn_ws_client_write_binary(struct iwn_ws_client *ws, const void *buf, size_
   return _write(ws, buf, buf_len, WSLAY_BINARY_FRAME);
 }
 
-bool iwn_ws_client_write_binary_fd(struct iwn_poller *p, int fd, const void *buf, size_t buf_len) {
+bool iwn_ws_client_write_binary_fd(struct iwn_poller *p, iwn_fd_t fd, const void *buf, size_t buf_len) {
   return _write_fd(p, fd, buf, buf_len, WSLAY_BINARY_FRAME);
 }
 
@@ -755,7 +748,7 @@ bool iwn_ws_client_ping(struct iwn_ws_client *ws, const void *buf, size_t buf_le
   return _write(ws, buf, buf_len, WSLAY_PING);
 }
 
-bool iwn_ws_client_ping_fd(struct iwn_poller *p, int fd, const void *buf, size_t buf_len) {
+bool iwn_ws_client_ping_fd(struct iwn_poller *p, iwn_fd_t fd, const void *buf, size_t buf_len) {
   return _write_fd(p, fd, buf, buf_len, WSLAY_PING);
 }
 
@@ -763,9 +756,10 @@ iwrc iwn_ws_client_open(const struct iwn_ws_client_spec *spec, struct iwn_ws_cli
   if (__sync_bool_compare_and_swap(&_initialized, false, true)) {
     RCR(iwlog_register_ecodefn(_ecodefn));
   }
-  if (out_ws) {
-    *out_ws = 0;
+  if (!out_ws) {
+    return IW_ERROR_INVALID_ARGS;
   }
+  *out_ws = 0;
   if (!spec || !spec->url || !spec->poller || !spec->on_message) {
     return IW_ERROR_INVALID_ARGS;
   }
@@ -798,7 +792,7 @@ iwrc iwn_ws_client_open(const struct iwn_ws_client_spec *spec, struct iwn_ws_cli
   RCB(finish, ws->urlbuf = strdup(spec->url));
 
   struct iwn_url u;
-  if (iwn_url_parse(&u, ws->urlbuf) == -1) {
+  if (iwn_url_parse(&u, ws->urlbuf) == -1 || !u.scheme || !u.host) {
     iwlog_error("Failed to parse url: %s", spec->url);
     rc = IW_ERROR_INVALID_VALUE;
     goto finish;
@@ -809,7 +803,7 @@ iwrc iwn_ws_client_open(const struct iwn_ws_client_spec *spec, struct iwn_ws_cli
   ws->query = u.query;
   ws->scheme = u.scheme;
 
-  if (u.scheme && strcmp("wss", u.scheme) == 0) {
+  if (strcmp("wss", u.scheme) == 0) {
     ws->flags |= _FLAG_SECURE;
   }
   if (ws->port < 1) {
@@ -853,7 +847,7 @@ static void _close_fd_probe(struct iwn_poller *p, void *slot_user_data, void *fn
   iwn_ws_client_close(ws);
 }
 
-void iwn_ws_client_close_by_fd(struct iwn_poller *p, int fd) {
+void iwn_ws_client_close_by_fd(struct iwn_poller *p, iwn_fd_t fd) {
   iwn_poller_probe(p, fd, _close_fd_probe, 0);
 }
 
@@ -869,7 +863,7 @@ static void _send_close_fd_probe(struct iwn_poller *p, void *slot_user_data, voi
   iwn_ws_client_send_close(ws);
 }
 
-void iwn_ws_client_send_close_by_fd(struct iwn_poller *p, int fd) {
+void iwn_ws_client_send_close_by_fd(struct iwn_poller *p, iwn_fd_t fd) {
   iwn_poller_probe(p, fd, _send_close_fd_probe, 0);
 }
 
@@ -883,7 +877,7 @@ bool iwn_ws_client_send_close(struct iwn_ws_client *ws) {
   return ret;
 }
 
-int iwn_ws_client_fd_get(struct iwn_ws_client *ws) {
+iwn_fd_t iwn_ws_client_fd_get(struct iwn_ws_client *ws) {
   return ws ? ws->fd : -1;
 }
 

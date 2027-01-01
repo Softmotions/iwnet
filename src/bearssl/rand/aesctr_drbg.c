@@ -23,6 +23,7 @@
  */
 
 #include "inner.h"
+#include "vtables.h"
 
 /* see bearssl_rand.h */
 void
@@ -195,12 +196,4 @@ br_aesctr_drbg_update(br_aesctr_drbg_context *ctx, const void *seed, size_t len)
 }
 
 /* see bearssl_rand.h */
-const br_prng_class br_aesctr_drbg_vtable = {
-	sizeof(br_aesctr_drbg_context),
-	(void (*)(const br_prng_class **, const void *, const void *, size_t))
-		&br_aesctr_drbg_init,
-	(void (*)(const br_prng_class **, void *, size_t))
-		&br_aesctr_drbg_generate,
-	(void (*)(const br_prng_class **, const void *, size_t))
-		&br_aesctr_drbg_update
-};
+BR_PRNG_VTABLE(br_aesctr_drbg);

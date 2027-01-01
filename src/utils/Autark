@@ -9,6 +9,9 @@ set {
   utils/iwn_net.c
   utils/iwn_pairs.c
   utils/iwn_url.c
+  if { defined { SYSTEM_WINDOWS }
+    utils/iwn_win32.c
+  }
 }
 
 set {
@@ -22,6 +25,8 @@ set {
   utils/iwn_mimetypes.h
   utils/iwn_net.h
   utils/iwn_pairs.h
+  utils/iwn_random.h
+  utils/iwn_socket.h
   utils/iwn_url.h
   utils/iwn_utils.h
 }

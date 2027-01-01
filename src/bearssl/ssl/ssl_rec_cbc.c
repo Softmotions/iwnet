@@ -25,13 +25,14 @@
 #include "inner.h"
 
 static void
-in_cbc_init(br_sslrec_in_cbc_context *cc,
+in_cbc_init(const br_sslrec_in_cbc_class **ctx,
 	const br_block_cbcdec_class *bc_impl,
 	const void *bc_key, size_t bc_key_len,
 	const br_hash_class *dig_impl,
 	const void *mac_key, size_t mac_key_len, size_t mac_out_len,
 	const void *iv)
 {
+	br_sslrec_in_cbc_context *cc = (br_sslrec_in_cbc_context*) ctx;
 	cc->vtable = &br_sslrec_in_cbc_vtable;
 	cc->seq = 0;
 	bc_impl->init(&cc->bc.vtable, bc_key, bc_key_len);
@@ -47,8 +48,9 @@ in_cbc_init(br_sslrec_in_cbc_context *cc,
 }
 
 static int
-cbc_check_length(const br_sslrec_in_cbc_context *cc, size_t rlen)
+cbc_check_length(const br_sslrec_in_class *const *ctx, size_t rlen)
 {
+	const br_sslrec_in_cbc_context *cc = (const br_sslrec_in_cbc_context*) ctx;
 	/*
 	 * Plaintext size: at most 16384 bytes
 	 * Padding: at most 256 bytes
@@ -95,9 +97,10 @@ cond_rotate(uint32_t ctl, unsigned char *buf, size_t len, size_t num)
 }
 
 static unsigned char *
-cbc_decrypt(br_sslrec_in_cbc_context *cc,
+cbc_decrypt(const br_sslrec_in_class **ctx,
 	int record_type, unsigned version, void *data, size_t *data_len)
 {
+	br_sslrec_in_cbc_context *cc = (br_sslrec_in_cbc_context*) ctx;
 	/*
 	 * We represent all lengths on 32-bit integers, because:
 	 * -- SSL record lengths always fit in 32 bits;
@@ -233,17 +236,10 @@ cbc_decrypt(br_sslrec_in_cbc_context *cc,
 const br_sslrec_in_cbc_class br_sslrec_in_cbc_vtable = {
 	{
 		sizeof(br_sslrec_in_cbc_context),
-		(int (*)(const br_sslrec_in_class *const *, size_t))
-			&cbc_check_length,
-		(unsigned char *(*)(const br_sslrec_in_class **,
-			int, unsigned, void *, size_t *))
-			&cbc_decrypt
+		&cbc_check_length,
+		&cbc_decrypt
 	},
-	(void (*)(const br_sslrec_in_cbc_class **,
-		const br_block_cbcdec_class *, const void *, size_t,
-		const br_hash_class *, const void *, size_t, size_t,
-		const void *))
-		&in_cbc_init
+	&in_cbc_init
 };
 
 /*
@@ -265,13 +261,14 @@ const br_sslrec_in_cbc_class br_sslrec_in_cbc_vtable = {
  */
 
 static void
-out_cbc_init(br_sslrec_out_cbc_context *cc,
+out_cbc_init(const br_sslrec_out_cbc_class **ctx,
 	const br_block_cbcenc_class *bc_impl,
 	const void *bc_key, size_t bc_key_len,
 	const br_hash_class *dig_impl,
 	const void *mac_key, size_t mac_key_len, size_t mac_out_len,
 	const void *iv)
 {
+	br_sslrec_out_cbc_context *cc = (br_sslrec_out_cbc_context*) ctx;
 	cc->vtable = &br_sslrec_out_cbc_vtable;
 	cc->seq = 0;
 	bc_impl->init(&cc->bc.vtable, bc_key, bc_key_len);
@@ -287,9 +284,10 @@ out_cbc_init(br_sslrec_out_cbc_context *cc,
 }
 
 static void
-cbc_max_plaintext(const br_sslrec_out_cbc_context *cc,
+cbc_max_plaintext(const br_sslrec_out_class *const *ctx,
 	size_t *start, size_t *end)
 {
+	const br_sslrec_out_cbc_context *cc = (const br_sslrec_out_cbc_context*) ctx;
 	size_t blen, len;
 
 	blen = cc->bc.vtable->block_size;
@@ -307,9 +305,10 @@ cbc_max_plaintext(const br_sslrec_out_cbc_context *cc,
 }
 
 static unsigned char *
-cbc_encrypt(br_sslrec_out_cbc_context *cc,
+cbc_encrypt(const br_sslrec_out_class **ctx,
 	int record_type, unsigned version, void *data, size_t *data_len)
 {
+	br_sslrec_out_cbc_context *cc = (br_sslrec_out_cbc_context*) ctx;
 	unsigned char *buf, *rbuf;
 	size_t len, blen, plen;
 	unsigned char tmp[13];
@@ -365,7 +364,7 @@ cbc_encrypt(br_sslrec_out_cbc_context *cc,
 				- ((cc->mac_len + blen + 1) & ~(blen - 1));
 			rbuf[0] = buf[0];
 			xlen = 1;
-			rbuf = cbc_encrypt(cc, record_type,
+			rbuf = cbc_encrypt(ctx, record_type,
 				version, rbuf, &xlen);
 			buf ++;
 			len --;
@@ -425,16 +424,8 @@ cbc_encrypt(br_sslrec_out_cbc_context *cc,
 const br_sslrec_out_cbc_class br_sslrec_out_cbc_vtable = {
 	{
 		sizeof(br_sslrec_out_cbc_context),
-		(void (*)(const br_sslrec_out_class *const *,
-			size_t *, size_t *))
-			&cbc_max_plaintext,
-		(unsigned char *(*)(const br_sslrec_out_class **,
-			int, unsigned, void *, size_t *))
-			&cbc_encrypt
+		&cbc_max_plaintext,
+		&cbc_encrypt
 	},
-	(void (*)(const br_sslrec_out_cbc_class **,
-		const br_block_cbcenc_class *, const void *, size_t,
-		const br_hash_class *, const void *, size_t, size_t,
-		const void *))
-		&out_cbc_init
+	&out_cbc_init
 };

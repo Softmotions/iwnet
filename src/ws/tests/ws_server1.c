@@ -57,11 +57,13 @@ int main(int argc, char *argv[]) {
   iwrc rc = 0;
   iwlog_init();
 
+#ifndef _WIN32
   signal(SIGPIPE, SIG_IGN);
   signal(SIGHUP, SIG_IGN);
   signal(SIGALRM, SIG_IGN);
   signal(SIGUSR1, SIG_IGN);
   signal(SIGUSR2, SIG_IGN);
+#endif
   if (signal(SIGTERM, _on_signal) == SIG_ERR) {
     return EXIT_FAILURE;
   }
@@ -126,13 +128,23 @@ int main(int argc, char *argv[]) {
 
   RCC(rc, finish, iwn_wf_server(&spec, ctx));
 
+#ifdef _WIN32
+  RCC(rc, finish, iwn_poller_poll_in_thread(poller, "ws_server", 0));
+#endif
   fprintf(stderr, "0542a108-ff0f-47ef-86e3-495fd898a8ee\n");
+#ifdef _WIN32
+  // Let the parent shut down the listener cleanly by closing its pipe.
+  fgetc(stdin);
+  iwn_poller_shutdown_request(poller);
+  RCC(rc, finish, iwn_poller_join(poller));
+#else
   iwn_poller_poll(poller);
+#endif
 
 finish:
+  iwn_poller_destroy(&poller);
   IW_TEST_ASSERT(rc == 0);
   IW_TEST_ASSERT(state & S_SESSION_INIT);
   IW_TEST_ASSERT(state & S_SESSION_DISPOSE);
-  iwn_poller_destroy(&poller);
   return iw_test_failures() > 0 ? EXIT_FAILURE : EXIT_SUCCESS;
 }

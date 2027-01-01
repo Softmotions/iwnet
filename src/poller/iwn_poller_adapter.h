@@ -21,7 +21,7 @@ struct iwn_poller_adapter {
   bool    (*has_pending_write_bytes)(struct iwn_poller_adapter *a);
   const char* (*get_protocol_name)(struct iwn_poller_adapter *a);
   void       *user_data;
-  int fd;
+  iwn_fd_t    fd;
 };
 
 IW_EXTERN_C_END;

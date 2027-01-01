@@ -204,7 +204,7 @@ static void _handle_file_get2_completed(void *d) {
 static int _handle_file_get2(struct iwn_wf_req *req, void *user_data) {
   const char *path = req->path_unmatched;
   while (*path == '/') ++path;
-  FILE *f = fopen(path, "r");
+  FILE *f = fopen(path, "rb");
   IW_TEST_ASSERT_FATAL(f);
   return iwn_wf_fileobj_serve(req, 0, f, _handle_file_get2_completed, f);
 }
@@ -217,11 +217,13 @@ int main(int argc, char *argv[]) {
   iwrc rc = 0;
   iwlog_init();
 
+#ifndef _WIN32
   signal(SIGPIPE, SIG_IGN);
   signal(SIGHUP, SIG_IGN);
   signal(SIGALRM, SIG_IGN);
   signal(SIGUSR1, SIG_IGN);
   signal(SIGUSR2, SIG_IGN);
+#endif
   if (signal(SIGTERM, _on_signal) == SIG_ERR) {
     return EXIT_FAILURE;
   }

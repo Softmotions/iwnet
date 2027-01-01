@@ -24,6 +24,7 @@
 
 #define BR_POWER_ASM_MACROS   1
 #include "inner.h"
+#include "vtables.h"
 
 #if BR_POWER8
 
@@ -388,15 +389,7 @@ br_aes_pwr8_cbcenc_run(const br_aes_pwr8_cbcenc_keys *ctx,
 }
 
 /* see bearssl_block.h */
-const br_block_cbcenc_class br_aes_pwr8_cbcenc_vtable = {
-	sizeof(br_aes_pwr8_cbcenc_keys),
-	16,
-	4,
-	(void (*)(const br_block_cbcenc_class **, const void *, size_t))
-		&br_aes_pwr8_cbcenc_init,
-	(void (*)(const br_block_cbcenc_class *const *, void *, void *, size_t))
-		&br_aes_pwr8_cbcenc_run
-};
+BR_CBC_VTABLE(br_aes_pwr8_cbcenc, br_block_cbcenc_class, 16, 4);
 
 /* see bearssl_block.h */
 const br_block_cbcenc_class *

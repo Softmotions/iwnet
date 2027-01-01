@@ -1,17 +1,14 @@
 #include "iwn_net.h"
+#include "iwn_socket.h"
 
 #include <iowow/iwlog.h>
-
-#include <netdb.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 iwrc iwn_port_is_bound(const char *listen, int port_, uint32_t flags, bool *out) {
   if (port_ < 1 || !listen || !out) {
     return IW_ERROR_INVALID_ARGS;
   }
   *out = true;
+  iwn_socket_global_init();
 
   struct addrinfo hints = {
     .ai_flags = AI_PASSIVE
@@ -40,7 +37,6 @@ again:
     hints.ai_family = AF_INET;
   }
 
-  const int optval = 1;
   bool success = false;
   struct addrinfo *result, *rp;
   char port[32];
@@ -52,13 +48,16 @@ again:
     return IW_ERROR_FAIL;
   }
   for (rp = result; rp && !success; rp = rp->ai_next) {
-    int fd = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
-    if (fd > 0) {
-      setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &optval, sizeof(optval));
-      if (bind(fd, rp->ai_addr, rp->ai_addrlen) == 0) {
+    iwn_fd_t fd = iwn_socket_new(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
+    if (fd > -1) {
+#ifndef _WIN32
+      const int optval = 1;
+      iwn_socket_setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &optval, sizeof(optval));
+#endif
+      if (iwn_socket_bind(fd, rp->ai_addr, rp->ai_addrlen) == 0) {
         success = true;
       }
-      close(fd);
+      iwn_socket_close(fd);
     }
   }
   freeaddrinfo(result);

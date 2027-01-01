@@ -4,9 +4,12 @@ cc {
     server1.c
     server2.c
     server3.c
-    tls_arm1.c
     wf_test1.c
     http_parser1.c
+    bearssl_test1.c
+    if { !defined { SYSTEM_WINDOWS }
+      tls_arm1.c
+    }
   }
   ${CFLAGS_TESTS}
 }
@@ -15,13 +18,23 @@ foreach {
   OBJ
   ${CC_OBJS}
   run {
-    exec { ${CC} ${OBJ} ${LDFLAGS_TEST} -o %{${OBJ}} }
+    exec { ${CC} ${OBJ} ${LDFLAGS_TEST} -o ^{%{${OBJ}} ${TEST_EXE}} }
     consumes { ${LIBIWNET_A} ${OBJ} }
-    produces { %{${OBJ}} }
+    produces { ^{%{${OBJ}} ${TEST_EXE}} }
   }
 }
 
-if { ${IWNET_RUN_TESTS} 
+if { and { ${IWNET_RUN_TESTS} defined { SYSTEM_WINDOWS } }
+  run {
+    always
+    shell { ${TEST_RUNNER} ./wf_test1.exe }
+    shell { ${TEST_RUNNER} ./http_parser1.exe }
+    shell { ${TEST_RUNNER} ./bearssl_test1.exe }
+    consumes { wf_test1.exe http_parser1.exe bearssl_test1.exe }
+  }
+}
+
+if { and { ${IWNET_RUN_TESTS} !defined { SYSTEM_WINDOWS } }
   run {
     shell { cp SS{*.pem} CC{} }
     shell { cp SS{*.sh} CC{} }
@@ -32,6 +45,7 @@ if { ${IWNET_RUN_TESTS}
     always
     exec { ./wf_test1 }
     exec { ./http_parser1 }
+    exec { ./bearssl_test1 }
     exec { ./server1-tests-run.sh }
     exec { ./server1-tests-run.sh -- --ssl }
     exec { ./server2-tests-run.sh }
@@ -58,7 +72,7 @@ if { ${IWNET_RUN_TESTS}
         shell { IWN_TEST_TLS=s2n ./server2-tests-run.sh --http2 -- --ssl }
       }
     }
-    if { defined { SYSTEM_LINUX } 
+    if { defined { SYSTEM_LINUX }
       if { !${ENABLE_ASAN}
         if { !${ENABLE_UBSAN}
           exec { valgrind --leak-check=full --error-exitcode=9 ./wf_test1 }

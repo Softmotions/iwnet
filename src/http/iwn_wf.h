@@ -231,7 +231,7 @@ IW_EXPORT void iwn_wf_route_print(const struct iwn_wf_route*, FILE *out);
 IW_EXPORT struct iwn_poller* iwn_wf_poller_get(struct iwn_wf_ctx *ctx);
 
 /// Returns server socket fd.
-IW_EXPORT int iwn_wf_server_fd_get(struct iwn_wf_ctx *ctx);
+IW_EXPORT iwn_fd_t iwn_wf_server_fd_get(struct iwn_wf_ctx *ctx);
 
 /// Find the first regular expression submatch part for the current route.
 IW_EXPORT struct iwn_wf_route_submatch* iwn_wf_request_submatch_first(const struct iwn_wf_req*);
@@ -292,7 +292,7 @@ IW_EXPORT iwrc iwn_wf_session_put(struct iwn_wf_req*, const char *key, const cha
 
 /// Store printf formatted data in request session under specified `key`.
 IW_EXPORT iwrc iwn_wf_session_printf(struct iwn_wf_req*, const char *key, const char *fmt, ...)
-__attribute__((format(__printf__, 3, 4)));
+__attribute__((format(IW_PRINTF_FORMAT, 3, 4)));
 
 IW_EXPORT iwrc iwn_wf_session_printf_va(struct iwn_wf_req*, const char *key, const char *fmt, va_list va);
 

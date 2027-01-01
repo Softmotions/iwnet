@@ -2,6 +2,7 @@
 #include "iwn_wf_internal.h"
 #include "iwn_wf_sst_inmem.h"
 #include "iwn_codec.h"
+#include "iwn_random.h"
 
 #include <iowow/iowow.h>
 #include <iowow/iwp.h>
@@ -14,7 +15,9 @@
 #include <string.h>
 #include <pthread.h>
 #include <unistd.h>
+#ifndef _WIN32
 #include <sys/mman.h>
+#endif
 
 #ifdef IW_BLOCKS
 #include <Block.h>
@@ -267,7 +270,11 @@ static void _request_stream_destroy(struct request *req) {
   if (req->stream_file) {
     if (req->flags & REQUEST_STREAM_FILE_MMAPED) {
       req->flags &= ~REQUEST_STREAM_FILE_MMAPED;
+#if defined(_WIN32)
+      free((void*) req->base.body);
+#else
       munmap((void*) req->base.body, IW_ROUNDUP(req->base.body_len + 1, _aunit));
+#endif
     }
     fclose(req->stream_file);
     unlink(req->stream_file_path);
@@ -911,7 +918,7 @@ static bool _request_form_multipart_parse(struct request *req) {
   const char *ep = cp + req->base.body_len;
   while ((cp = _multipart_parse_next(req->pool,
                                      req->boundary, req->boundary_len,
-                                     cp, ep, &req->base.form_params, &eof)));
+                                     cp, ep, &req->base.form_params, &eof))) ;
   return eof;
 }
 
@@ -1015,9 +1022,10 @@ static bool _request_stream_chunk_process(struct request *req, bool *again) {
     if (!req->stream_file) {
       char *fname;
       RCA(fname = iwp_allocate_tmpfile_path("iwn-wf-stream-"), finish);
-      RCA(req->stream_file_path = iwpool_strdup2(req->pool, fname), finish);
+      req->stream_file_path = iwpool_strdup2(req->pool, fname);
       free(fname);
-      req->stream_file = fopen(req->stream_file_path, "w+");
+      RCA(req->stream_file_path, finish);
+      req->stream_file = fopen(req->stream_file_path, "w+b");
       if (!req->stream_file) {
         rc = iwrc_set_errno(IW_ERROR_IO_ERRNO, errno);
         goto finish;
@@ -1038,6 +1046,24 @@ static bool _request_stream_chunk_process(struct request *req, bool *again) {
         goto finish;
       }
       RCN(finish, fflush(req->stream_file));
+#if defined(_WIN32)
+      if (fseek(req->stream_file, 0, SEEK_SET) != 0) {
+        rc = iwrc_set_errno(IW_ERROR_IO_ERRNO, errno);
+        goto finish;
+      }
+      char *body = malloc(req->streamed_bytes + 1);
+      if (!body) {
+        rc = iwrc_set_errno(IW_ERROR_ALLOC, errno);
+        goto finish;
+      }
+      if (fread(body, 1, req->streamed_bytes, req->stream_file) != req->streamed_bytes) {
+        free(body);
+        rc = IW_ERROR_IO;
+        goto finish;
+      }
+      body[req->streamed_bytes] = '\0';
+      req->base.body = body;
+#else
       RCN(finish, fd = fileno(req->stream_file));
       void *mm = mmap(0, IW_ROUNDUP(req->streamed_bytes + 1, _aunit), PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
       if (mm == MAP_FAILED) {
@@ -1045,7 +1071,9 @@ static bool _request_stream_chunk_process(struct request *req, bool *again) {
         goto finish;
       }
       req->base.body = mm;
+#endif
       req->base.body_len = req->streamed_bytes;
+      req->flags |= REQUEST_STREAM_FILE_MMAPED;
     }
 
     return _request_routes_process(req);
@@ -1113,20 +1141,7 @@ static bool _request_handler(struct iwn_http_req *hreq) {
 }
 
 static iwrc _request_sid_fill(char fout[IWN_WF_SESSION_ID_LEN]) {
-  static const char cset[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-  FILE *f = fopen("/dev/urandom", "r");
-  if (!f) {
-    return iwrc_set_errno(IW_ERROR_IO_ERRNO, errno);
-  }
-  if (fread(fout, IWN_WF_SESSION_ID_LEN, 1, f) != 1) {
-    fclose(f);
-    return iwrc_set_errno(IW_ERROR_IO_ERRNO, errno);
-  }
-  fclose(f);
-  for (int i = 0; i < IWN_WF_SESSION_ID_LEN; ++i) {
-    fout[i] = cset[fout[i] % (sizeof(cset) - 1)];
-  }
-  return 0;
+  return iwn_random_fill(fout, IWN_WF_SESSION_ID_LEN, true);
 }
 
 IW_INLINE bool _request_sid_exists(struct request *req) {
@@ -1252,7 +1267,7 @@ struct iwn_poller* iwn_wf_poller_get(struct iwn_wf_ctx *ctx) {
   return ((struct ctx*) ctx)->poller;
 }
 
-int iwn_wf_server_fd_get(struct iwn_wf_ctx *ctx) {
+iwn_fd_t iwn_wf_server_fd_get(struct iwn_wf_ctx *ctx) {
   return ((struct ctx*) ctx)->server_fd;
 }
 
@@ -1335,7 +1350,8 @@ iwrc iwn_wf_session_printf_va(struct iwn_wf_req *req, const char *key, const cha
 
   int size = vsnprintf(wp, sizeof(buf), fmt, va);
   if (size < 0) {
-    return IW_ERROR_FAIL;
+    rc = IW_ERROR_FAIL;
+    goto finish;
   }
   if (size >= sizeof(buf)) {
     RCA(wp = malloc(size + 1), finish);

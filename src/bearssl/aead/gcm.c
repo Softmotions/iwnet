@@ -23,6 +23,7 @@
  */
 
 #include "inner.h"
+#include "vtables.h"
 
 /*
  * Implementation Notes
@@ -297,22 +298,4 @@ br_gcm_check_tag(br_gcm_context *ctx, const void *tag)
 }
 
 /* see bearssl_aead.h */
-const br_aead_class br_gcm_vtable = {
-	16,
-	(void (*)(const br_aead_class **, const void *, size_t))
-		&br_gcm_reset,
-	(void (*)(const br_aead_class **, const void *, size_t))
-		&br_gcm_aad_inject,
-	(void (*)(const br_aead_class **))
-		&br_gcm_flip,
-	(void (*)(const br_aead_class **, int, void *, size_t))
-		&br_gcm_run,
-	(void (*)(const br_aead_class **, void *))
-		&br_gcm_get_tag,
-	(uint32_t (*)(const br_aead_class **, const void *))
-		&br_gcm_check_tag,
-	(void (*)(const br_aead_class **, void *, size_t))
-		&br_gcm_get_tag_trunc,
-	(uint32_t (*)(const br_aead_class **, const void *, size_t))
-		&br_gcm_check_tag_trunc
-};
+BR_AEAD_VTABLE(br_gcm);

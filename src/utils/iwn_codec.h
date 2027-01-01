@@ -32,6 +32,8 @@ IW_EXPORT size_t iwn_unescape_backslashes_inplace(char *str, ssize_t str_len);
 
 IW_EXPORT IW_ALLOC char* iwn_url_encode_printf_va(const char *fmt, va_list va);
 
-IW_EXPORT IW_ALLOC char* iwn_url_encode_new_printf(const char *fmt, ...) __attribute__((format(__printf__, 1, 2)));
+IW_EXPORT IW_ALLOC char* iwn_url_encode_new_printf(
+  const char *fmt,
+  ...) __attribute__((format(IW_PRINTF_FORMAT, 1, 2)));
 
 IW_EXTERN_C_END;

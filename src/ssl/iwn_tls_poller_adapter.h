@@ -24,7 +24,7 @@ struct iwn_tls_client_poller_adapter_spec {
   long     timeout_sec;
   uint32_t events;
   uint32_t events_mod;
-  int      fd;
+  iwn_fd_t fd;
   bool     verify_peer;
   bool     verify_host;
 };
@@ -46,7 +46,7 @@ struct iwn_tls_server_poller_adapter_spec {
   long     timeout_sec;
   uint32_t events;
   uint32_t events_mod;
-  int      fd;
+  iwn_fd_t fd;
   bool     certs_in_buffer;             ///< `certs` is PEM data rather than a file path.
   bool     private_key_in_buffer;       ///< `private_key` is PEM data rather than a file path.
 };

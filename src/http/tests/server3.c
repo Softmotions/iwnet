@@ -21,7 +21,7 @@
 #include <unistd.h>
 
 static struct iwn_poller *poller;
-static int server_fd = -1;
+static iwn_fd_t server_fd = -1;
 
 static const struct iwn_http_server_ssl_spec *secure_spec;
 
@@ -64,8 +64,10 @@ int main(int argc, char *argv[]) {
   int port = 9393;
 
   iwlog_init();
+#ifndef _WIN32
   signal(SIGPIPE, SIG_IGN);
   signal(SIGHUP, SIG_IGN);
+#endif
   if (signal(SIGTERM, _on_signal) == SIG_ERR || signal(SIGINT, _on_signal) == SIG_ERR) {
     return EXIT_FAILURE;
   }

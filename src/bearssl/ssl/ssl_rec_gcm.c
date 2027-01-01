@@ -48,18 +48,19 @@ gen_gcm_init(br_sslrec_gcm_context *cc,
 }
 
 static void
-in_gcm_init(br_sslrec_gcm_context *cc,
+in_gcm_init(const br_sslrec_in_gcm_class **ctx,
 	const br_block_ctr_class *bc_impl,
 	const void *key, size_t key_len,
 	br_ghash gh_impl,
 	const void *iv)
 {
+	br_sslrec_gcm_context *cc = (br_sslrec_gcm_context*) ctx;
 	cc->vtable.in = &br_sslrec_in_gcm_vtable;
 	gen_gcm_init(cc, bc_impl, key, key_len, gh_impl, iv);
 }
 
 static int
-gcm_check_length(const br_sslrec_gcm_context *cc, size_t rlen)
+gcm_check_length(const br_sslrec_in_class *const *cc, size_t rlen)
 {
 	/*
 	 * GCM adds a fixed overhead:
@@ -120,9 +121,10 @@ do_ctr(br_sslrec_gcm_context *cc, const void *nonce, void *data, size_t len,
 }
 
 static unsigned char *
-gcm_decrypt(br_sslrec_gcm_context *cc,
+gcm_decrypt(const br_sslrec_in_class **ctx,
 	int record_type, unsigned version, void *data, size_t *data_len)
 {
+	br_sslrec_gcm_context *cc = (br_sslrec_gcm_context*) ctx;
 	unsigned char *buf;
 	size_t len, u;
 	uint32_t bad;
@@ -153,31 +155,26 @@ gcm_decrypt(br_sslrec_gcm_context *cc,
 const br_sslrec_in_gcm_class br_sslrec_in_gcm_vtable = {
 	{
 		sizeof(br_sslrec_gcm_context),
-		(int (*)(const br_sslrec_in_class *const *, size_t))
-			&gcm_check_length,
-		(unsigned char *(*)(const br_sslrec_in_class **,
-			int, unsigned, void *, size_t *))
-			&gcm_decrypt
+		&gcm_check_length,
+		&gcm_decrypt
 	},
-	(void (*)(const br_sslrec_in_gcm_class **,
-		const br_block_ctr_class *, const void *, size_t,
-		br_ghash, const void *))
-		&in_gcm_init
+	&in_gcm_init
 };
 
 static void
-out_gcm_init(br_sslrec_gcm_context *cc,
+out_gcm_init(const br_sslrec_out_gcm_class **ctx,
 	const br_block_ctr_class *bc_impl,
 	const void *key, size_t key_len,
 	br_ghash gh_impl,
 	const void *iv)
 {
+	br_sslrec_gcm_context *cc = (br_sslrec_gcm_context*) ctx;
 	cc->vtable.out = &br_sslrec_out_gcm_vtable;
 	gen_gcm_init(cc, bc_impl, key, key_len, gh_impl, iv);
 }
 
 static void
-gcm_max_plaintext(const br_sslrec_gcm_context *cc,
+gcm_max_plaintext(const br_sslrec_out_class *const *cc,
 	size_t *start, size_t *end)
 {
 	size_t len;
@@ -192,9 +189,10 @@ gcm_max_plaintext(const br_sslrec_gcm_context *cc,
 }
 
 static unsigned char *
-gcm_encrypt(br_sslrec_gcm_context *cc,
+gcm_encrypt(const br_sslrec_out_class **ctx,
 	int record_type, unsigned version, void *data, size_t *data_len)
 {
+	br_sslrec_gcm_context *cc = (br_sslrec_gcm_context*) ctx;
 	unsigned char *buf;
 	size_t u, len;
 	unsigned char tmp[16];
@@ -221,15 +219,8 @@ gcm_encrypt(br_sslrec_gcm_context *cc,
 const br_sslrec_out_gcm_class br_sslrec_out_gcm_vtable = {
 	{
 		sizeof(br_sslrec_gcm_context),
-		(void (*)(const br_sslrec_out_class *const *,
-			size_t *, size_t *))
-			&gcm_max_plaintext,
-		(unsigned char *(*)(const br_sslrec_out_class **,
-			int, unsigned, void *, size_t *))
-			&gcm_encrypt
+		&gcm_max_plaintext,
+		&gcm_encrypt
 	},
-	(void (*)(const br_sslrec_out_gcm_class **,
-		const br_block_ctr_class *, const void *, size_t,
-		br_ghash, const void *))
-		&out_gcm_init
+	&out_gcm_init
 };

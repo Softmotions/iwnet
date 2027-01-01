@@ -11,11 +11,11 @@
 
 static struct iwn_poller *poller;
 static struct iwn_wf_ctx *ctx;
-static int endpoint_pid = -1;
+static pid_t endpoint_pid = -1;
 
 static void _on_signal(int signo) {
   if (endpoint_pid > -1) {
-    kill(endpoint_pid, SIGTERM);
+    iwn_proc_kill(endpoint_pid, SIGTERM);
   }
   if (poller) {
     iwn_poller_shutdown_request(poller);
@@ -43,7 +43,11 @@ static int _handle_root(struct iwn_wf_req *req, void *user_data) {
 static iwrc _endpoint_spawn(void) {
   return iwn_proc_spawn(&(struct iwn_proc_spec) {
     .poller = poller,
+#if defined(_WIN32)
+    .path = "./server2.exe",
+#else
     .path = "./server2",
+#endif
     .args = (const char*[]) { "--port", "9393", 0 },
     .on_stdout = _on_endpoint_server_output,
     .on_stderr = _on_endpoint_server_output,
@@ -68,11 +72,13 @@ int main(int argc, char *argv[]) {
   iwrc rc = 0;
   iwlog_init();
 
+#ifndef _WIN32
   signal(SIGPIPE, SIG_IGN);
   signal(SIGHUP, SIG_IGN);
   signal(SIGALRM, SIG_IGN);
   signal(SIGUSR1, SIG_IGN);
   signal(SIGUSR2, SIG_IGN);
+#endif
   if (signal(SIGTERM, _on_signal) == SIG_ERR) {
     return EXIT_FAILURE;
   }
@@ -81,7 +87,6 @@ int main(int argc, char *argv[]) {
   }
 
   int port = 9292;
-  struct iwn_wf_route *r;
 
   RCC(rc, finish, iwn_poller_create(4, 1, &poller));
 

@@ -42,18 +42,20 @@ gen_ccm_init(br_sslrec_ccm_context *cc,
 }
 
 static void
-in_ccm_init(br_sslrec_ccm_context *cc,
+in_ccm_init(const br_sslrec_in_ccm_class **ctx,
 	const br_block_ctrcbc_class *bc_impl,
 	const void *key, size_t key_len,
 	const void *iv, size_t tag_len)
 {
+	br_sslrec_ccm_context *cc = (br_sslrec_ccm_context*) ctx;
 	cc->vtable.in = &br_sslrec_in_ccm_vtable;
 	gen_ccm_init(cc, bc_impl, key, key_len, iv, tag_len);
 }
 
 static int
-ccm_check_length(const br_sslrec_ccm_context *cc, size_t rlen)
+ccm_check_length(const br_sslrec_in_class *const *ctx, size_t rlen)
 {
+	const br_sslrec_ccm_context *cc = (const br_sslrec_ccm_context*) ctx;
 	/*
 	 * CCM overhead is 8 bytes for nonce_explicit, and the tag
 	 * (normally 8 or 16 bytes, depending on cipher suite).
@@ -65,9 +67,10 @@ ccm_check_length(const br_sslrec_ccm_context *cc, size_t rlen)
 }
 
 static unsigned char *
-ccm_decrypt(br_sslrec_ccm_context *cc,
+ccm_decrypt(const br_sslrec_in_class **ctx,
 	int record_type, unsigned version, void *data, size_t *data_len)
 {
+	br_sslrec_ccm_context *cc = (br_sslrec_ccm_context*) ctx;
 	br_ccm_context zc;
 	unsigned char *buf;
 	unsigned char nonce[12], header[13];
@@ -109,32 +112,28 @@ ccm_decrypt(br_sslrec_ccm_context *cc,
 const br_sslrec_in_ccm_class br_sslrec_in_ccm_vtable = {
 	{
 		sizeof(br_sslrec_ccm_context),
-		(int (*)(const br_sslrec_in_class *const *, size_t))
-			&ccm_check_length,
-		(unsigned char *(*)(const br_sslrec_in_class **,
-			int, unsigned, void *, size_t *))
-			&ccm_decrypt
+		&ccm_check_length,
+		&ccm_decrypt
 	},
-	(void (*)(const br_sslrec_in_ccm_class **,
-		const br_block_ctrcbc_class *, const void *, size_t,
-		const void *, size_t))
-		&in_ccm_init
+	&in_ccm_init
 };
 
 static void
-out_ccm_init(br_sslrec_ccm_context *cc,
+out_ccm_init(const br_sslrec_out_ccm_class **ctx,
 	const br_block_ctrcbc_class *bc_impl,
 	const void *key, size_t key_len,
 	const void *iv, size_t tag_len)
 {
+	br_sslrec_ccm_context *cc = (br_sslrec_ccm_context*) ctx;
 	cc->vtable.out = &br_sslrec_out_ccm_vtable;
 	gen_ccm_init(cc, bc_impl, key, key_len, iv, tag_len);
 }
 
 static void
-ccm_max_plaintext(const br_sslrec_ccm_context *cc,
+ccm_max_plaintext(const br_sslrec_out_class *const *ctx,
 	size_t *start, size_t *end)
 {
+	const br_sslrec_ccm_context *cc = (const br_sslrec_ccm_context*) ctx;
 	size_t len;
 
 	*start += 8;
@@ -146,9 +145,10 @@ ccm_max_plaintext(const br_sslrec_ccm_context *cc,
 }
 
 static unsigned char *
-ccm_encrypt(br_sslrec_ccm_context *cc,
+ccm_encrypt(const br_sslrec_out_class **ctx,
 	int record_type, unsigned version, void *data, size_t *data_len)
 {
+	br_sslrec_ccm_context *cc = (br_sslrec_ccm_context*) ctx;
 	br_ccm_context zc;
 	unsigned char *buf;
 	unsigned char nonce[12], header[13];
@@ -199,15 +199,8 @@ ccm_encrypt(br_sslrec_ccm_context *cc,
 const br_sslrec_out_ccm_class br_sslrec_out_ccm_vtable = {
 	{
 		sizeof(br_sslrec_ccm_context),
-		(void (*)(const br_sslrec_out_class *const *,
-			size_t *, size_t *))
-			&ccm_max_plaintext,
-		(unsigned char *(*)(const br_sslrec_out_class **,
-			int, unsigned, void *, size_t *))
-			&ccm_encrypt
+		&ccm_max_plaintext,
+		&ccm_encrypt
 	},
-	(void (*)(const br_sslrec_out_ccm_class **,
-		const br_block_ctrcbc_class *, const void *, size_t,
-		const void *, size_t))
-		&out_ccm_init
+	&out_ccm_init
 };

@@ -28,8 +28,10 @@
 #include "iwn_codec.h"
 
 #include <iowow/iwlog.h>
+#include <iowow/iwp.h>
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 
@@ -438,7 +440,15 @@ static void test_route_print(void) {
     .flags = IWN_WF_POST,
   }, 0));
 
+#ifdef _WIN32
+  // The CRT tmpfile() may require write access to the drive root.
+  char *path = iwp_allocate_tmpfile_path("iwn-route-");
+  IW_TEST_ASSERT_PTR_NOT_NULL_FATAL(path);
+  f = fopen(path, "w+bD");
+  free(path);
+#else
   f = tmpfile();
+#endif
   IW_TEST_ASSERT_PTR_NOT_NULL_FATAL(f);
   iwn_wf_route_print(ctx->root, f);
   long len = ftell(f);

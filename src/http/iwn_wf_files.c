@@ -1,5 +1,6 @@
 #include "iwn_wf_files.h"
 #include "iwn_mimetypes.h"
+#include "iwn_random.h"
 
 #include <iowow/iwp.h>
 #include <iowow/iwlog.h>
@@ -155,22 +156,8 @@ static bool _ranges_parse(struct ctx *ctx, const char *rp, const char *ep) {
 }
 
 static iwrc _boundary_fill(char fout[BOUNDARY_MAX]) {
-  static const char cset[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-  FILE *f = fopen("/dev/urandom", "r");
-  if (!f) {
-    return iwrc_set_errno(IW_ERROR_IO_ERRNO, errno);
-  }
-  if (fread(fout, BOUNDARY_MAX, 1, f) != 1) {
-    fclose(f);
-    return iwrc_set_errno(IW_ERROR_IO_ERRNO, errno);
-  }
-  fclose(f);
-  int i = 0;
-  for ( ; i < BOUNDARY_MAX - 1; ++i) {
-    fout[i] = cset[fout[i] % (sizeof(cset) - 1)];
-  }
-  fout[i] = '\0';
-  return 0;
+  fout[BOUNDARY_MAX - 1] = '\0';
+  return iwn_random_fill(fout, BOUNDARY_MAX - 1, true);
 }
 
 IW_INLINE size_t _etag_fill(struct ctx *ctx, char fout[64]) {
@@ -184,7 +171,10 @@ static bool _file_serve_ranges_multiple_part_body(struct iwn_http_req *req, bool
   struct ctx *ctx = req->user_data;
   struct range *r = ctx->ranges;
 
-  ctx->range_processed = r != 0;
+  if (!r) {
+    return false;
+  }
+  ctx->range_processed = true;
 
   size_t to_read = MIN(sizeof(ctx->buf), r->to_read);
   size_t len = fread(ctx->buf, 1, to_read, ctx->file);
@@ -207,16 +197,19 @@ static bool _file_serve_ranges_multiple_part_body(struct iwn_http_req *req, bool
 }
 
 static bool _file_server_accept_range(int64_t *start_, int64_t *end_, struct range *r, struct ctx *ctx) {
-  iwrc rc = 0;
   int64_t start = 0, end = ctx->fs.size - 1;
 
   if (r->start == INT64_MAX) {
-    RCN(finish, fseek(ctx->file, -r->end, SEEK_END));
+    if (fseeko(ctx->file, -r->end, SEEK_END) != 0) {
+      return false;
+    }
     start = ctx->fs.size - r->end;
     r->to_read = end - start + 1;
   } else {
     start = r->start;
-    RCN(finish, fseek(ctx->file, r->start, IWP_SEEK_SET));
+    if (fseeko(ctx->file, r->start, SEEK_SET) != 0) {
+      return false;
+    }
     if (r->end != INT64_MAX) {
       end = r->end;
       r->to_read = end - start + 1;
@@ -231,9 +224,7 @@ static bool _file_server_accept_range(int64_t *start_, int64_t *end_, struct ran
 
   *start_ = start;
   *end_ = end;
-
-finish:
-  return rc == 0;
+  return true;
 }
 
 static bool _file_serve_ranges_multiple_part(struct iwn_http_req *req, bool *again) {
@@ -388,7 +379,7 @@ static int _wf_file_serve(
   struct iwn_wf_req *req,
   const char        *ctype,
   void              *file_or_path,
-  void (            *on_completed )(void*),
+  void             (*on_completed)(void*),
   void              *on_completed_data) {
   iwrc rc = 0;
   int ret = 0;
@@ -441,7 +432,7 @@ static int _wf_file_serve(
   RCC(rc, finish, iwn_http_response_header_set(req->http, "accept-ranges", "bytes", IW_LLEN("bytes")));
 
   if (!ctx->file) {
-    ctx->file = fopen((const char*) file_or_path, "r");
+    ctx->file = fopen((const char*) file_or_path, "rb");
     if (!ctx->file) {
       goto finish;
     }

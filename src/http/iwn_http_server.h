@@ -28,7 +28,7 @@ IW_EXTERN_C_START;
 struct iwn_http_server {
   const char *listen;
   void       *user_data;
-  int fd;
+  iwn_fd_t    fd;
   int port;
 };
 
@@ -123,7 +123,7 @@ struct iwn_http_server_spec {
 ///
 IW_EXPORT WUR iwrc iwn_http_server_create(
   const struct iwn_http_server_spec*,
-  int *out_fd);
+  iwn_fd_t *out_fd);
 
 /// Replaces the TLS settings of the server accept routine by the ones provided by `ssl`.
 ///
@@ -138,7 +138,7 @@ IW_EXPORT WUR iwrc iwn_http_server_create(
 ///
 IW_EXPORT bool iwn_http_server_ssl_set(
   struct iwn_poller                     *poller,
-  int                                    server_fd,
+  iwn_fd_t                               server_fd,
   const struct iwn_http_server_ssl_spec *ssl);
 
 /// Start reading the next chunk of data from request body.
@@ -297,7 +297,7 @@ IW_EXPORT iwrc iwn_http_response_header_printf(
   struct iwn_http_req *req,
   const char          *header_name,
   const char          *format,
-  ...) __attribute__((format(__printf__, 3, 4)));
+  ...) __attribute__((format(IW_PRINTF_FORMAT, 3, 4)));
 
 /// Added HTTP response header.
 IW_EXPORT iwrc iwn_http_response_header_add(
@@ -366,7 +366,7 @@ IW_EXPORT bool iwn_http_response_printf(
   struct iwn_http_req*,
   int status_code, const char *content_type,
   const char *body_fmt, ...)
-__attribute__((format(__printf__, 4, 5)));
+__attribute__((format(IW_PRINTF_FORMAT, 4, 5)));
 
 /// Writes a given response as prinf formatted value and completes response for specified request.
 IW_EXPORT bool iwn_http_response_printf_va(

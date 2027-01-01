@@ -38,27 +38,27 @@ struct iwn_ws_handler_spec {
 ///
 IW_EXPORT bool iwn_ws_server_write(struct iwn_ws_sess*, const char *buf, ssize_t buf_len);
 
-IW_EXPORT bool iwn_ws_server_write_fd(struct iwn_poller *p, int fd, const char *buf, ssize_t buf_len);
+IW_EXPORT bool iwn_ws_server_write_fd(struct iwn_poller *p, iwn_fd_t fd, const char *buf, ssize_t buf_len);
 
 IW_EXPORT bool iwn_ws_server_write_json(struct iwn_ws_sess*, struct jbl_node *json);
 
-IW_EXPORT bool iwn_ws_server_write_json_fd(struct iwn_poller *p, int fd, struct jbl_node *json);
+IW_EXPORT bool iwn_ws_server_write_json_fd(struct iwn_poller *p, iwn_fd_t fd, struct jbl_node *json);
 
 /// Writes prinf formatted messages into websocket data channel.
 /// @return `false` if write operation failed.
 ///
 IW_EXPORT bool iwn_ws_server_printf(struct iwn_ws_sess*, const char *fmt, ...)
-__attribute__((format(__printf__, 2, 3)));
+__attribute__((format(IW_PRINTF_FORMAT, 2, 3)));
 
 IW_EXPORT bool iwn_ws_server_printf_va(struct iwn_ws_sess*, const char *fmt, va_list va);
 
 IW_EXPORT bool iwn_ws_server_write_binary(struct iwn_ws_sess*, const char *buf, ssize_t buf_len);
 
-IW_EXPORT bool iwn_ws_server_write_binary_fd(struct iwn_poller *p, int fd, const char *buf, ssize_t buf_len);
+IW_EXPORT bool iwn_ws_server_write_binary_fd(struct iwn_poller *p, iwn_fd_t fd, const char *buf, ssize_t buf_len);
 
 IW_EXPORT bool iwn_ws_server_ping(struct iwn_ws_sess*, const char *buf, ssize_t buf_len);
 
-IW_EXPORT bool iwn_ws_server_ping_fd(struct iwn_poller *p, int fd, const char *buf, ssize_t buf_len);
+IW_EXPORT bool iwn_ws_server_ping_fd(struct iwn_poller *p, iwn_fd_t fd, const char *buf, ssize_t buf_len);
 
 IW_EXPORT void iwn_ws_server_session_close(struct iwn_ws_sess *sess);
 

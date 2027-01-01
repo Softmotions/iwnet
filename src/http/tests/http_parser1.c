@@ -25,6 +25,8 @@
  *    reported as `501`, an invalid `Transfer-Encoding` value is rejected.
  *  - `ignored_streamed_body`/`streamed_keep_alive`: a streamed request body that the
  *    handler does not consume closes the connection, a consumed one keeps it reusable.
+ *  - `wf_binary_stream`: a second listener echoes a chunked body through the
+ *    framework's temporary file, including CRLF, DOS EOF and a zero byte.
  *
  * Streamed (chunked) request bodies are collected by the server handler, so the
  * chunk size accumulation path is actually reached before the response is written.
@@ -32,22 +34,24 @@
 
 #include "iwtests.h"
 #include "iwn_http_server.h"
+#include "iwn_wf.h"
 
 #include <iowow/iwlog.h>
 #include <iowow/iwxstr.h>
 
-#include <arpa/inet.h>
+#include "iwn_socket.h"
+
 #include <errno.h>
-#include <netinet/in.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <sys/socket.h>
+#ifndef _WIN32
 #include <sys/time.h>
 #include <unistd.h>
+#endif
 
 #define TEST_PORT    9294
 #define TEST_HOST    "127.0.0.1"
@@ -157,28 +161,41 @@ static void _suite_cleanup(void) {
 //                        Raw HTTP client                                //
 ///////////////////////////////////////////////////////////////////////////
 
-static int _connect(void) {
-  int fd = socket(AF_INET, SOCK_STREAM, 0);
+static void _set_recv_timeout(iwn_fd_t fd, int sec) {
+#if defined(_WIN32)
+  DWORD ms = (DWORD) sec * 1000;
+  iwn_socket_setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &ms, sizeof(ms));
+#else
+  struct timeval tv = { .tv_sec = sec, .tv_usec = 0 };
+  iwn_socket_setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+#endif
+}
+
+static iwn_fd_t _connect_port(int port) {
+  iwn_fd_t fd = iwn_socket_new(AF_INET, SOCK_STREAM, IPPROTO_TCP);
   if (fd < 0) {
     return -1;
   }
-  struct timeval tv = { .tv_sec = RECV_TIMEOUT, .tv_usec = 0 };
-  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  _set_recv_timeout(fd, RECV_TIMEOUT);
   struct sockaddr_in addr = {
     .sin_family = AF_INET,
-    .sin_port = htons(TEST_PORT),
+    .sin_port = htons(port),
   };
   if (  inet_pton(AF_INET, TEST_HOST, &addr.sin_addr) != 1
-     || connect(fd, (struct sockaddr*) &addr, sizeof(addr))) {
-    close(fd);
+     || iwn_socket_connect(fd, (struct sockaddr*) &addr, sizeof(addr))) {
+    iwn_socket_close(fd);
     return -1;
   }
   return fd;
 }
 
-static bool _write_all(int fd, const char *buf, size_t len) {
+static iwn_fd_t _connect(void) {
+  return _connect_port(TEST_PORT);
+}
+
+static bool _write_all(iwn_fd_t fd, const char *buf, size_t len) {
   while (len > 0) {
-    ssize_t bytes = write(fd, buf, len);
+    ssize_t bytes = iwn_socket_send(fd, buf, len, IWN_MSG_NOSIGNAL);
     if (bytes < 0) {
       if (errno == EINTR) {
         continue;
@@ -191,7 +208,7 @@ static bool _write_all(int fd, const char *buf, size_t len) {
   return true;
 }
 
-static bool _writef(int fd, const char *fmt, ...) {
+static bool _writef(iwn_fd_t fd, const char *fmt, ...) {
   char buf[512];
   va_list args;
   va_start(args, fmt);
@@ -204,9 +221,9 @@ static bool _writef(int fd, const char *fmt, ...) {
 }
 
 /// Reads `len` bytes from `fd` into `buf`. Returns `false` on IO error.
-static bool _read_all(int fd, char *buf, size_t len) {
+static bool _read_all(iwn_fd_t fd, char *buf, size_t len) {
   while (len > 0) {
-    ssize_t bytes = read(fd, buf, len);
+    ssize_t bytes = iwn_socket_recv(fd, buf, len, 0);
     if (bytes <= 0) {
       if (bytes < 0 && errno == EINTR) {
         continue;
@@ -223,12 +240,12 @@ static bool _read_all(int fd, char *buf, size_t len) {
 /// The response status code is stored in `status`, up to `body_cap` bytes of the
 /// response body (NUL terminated) in `body`, and the full body length in `body_len`.
 /// Returns `false` on IO error or a malformed response.
-static bool _read_response(int fd, int *status, char *body, size_t body_cap, size_t *body_len) {
+static bool _read_response(iwn_fd_t fd, int *status, char *body, size_t body_cap, size_t *body_len) {
   char buf[4096];
   size_t len = 0;
   char *hdr_end = 0;
   while (len < sizeof(buf) - 1 && !hdr_end) {
-    ssize_t bytes = read(fd, buf + len, sizeof(buf) - len - 1);
+    ssize_t bytes = iwn_socket_recv(fd, buf + len, sizeof(buf) - len - 1, 0);
     if (bytes <= 0) {
       return false;
     }
@@ -285,7 +302,7 @@ static size_t _occurrences(const char *haystack, const char *needle) {
 
 /// Sends a plain (non chunked) `POST /echo` request with the `MARKER` body and
 /// the given raw `Content-Length` value.
-static bool _send_echo(int fd, const char *content_length_str) {
+static bool _send_echo(iwn_fd_t fd, const char *content_length_str) {
   return _writef(fd,
                  "POST /echo HTTP/1.1\r\n"
                  "Host: localhost\r\n"
@@ -295,7 +312,7 @@ static bool _send_echo(int fd, const char *content_length_str) {
 }
 
 /// Sends a well formed chunked `POST /echo` request with the `MARKER` body.
-static bool _send_chunked_echo(int fd, const char *chunk_size_str) {
+static bool _send_chunked_echo(iwn_fd_t fd, const char *chunk_size_str) {
   return _writef(fd,
                  "POST /echo HTTP/1.1\r\n"
                  "Host: localhost\r\n"
@@ -305,11 +322,10 @@ static bool _send_chunked_echo(int fd, const char *chunk_size_str) {
 }
 
 /// Returns `true` when the server closed the connection.
-static bool _wait_eof(int fd) {
-  struct timeval tv = { .tv_sec = 1, .tv_usec = 0 };
-  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+static bool _wait_eof(iwn_fd_t fd) {
+  _set_recv_timeout(fd, 1);
   char c;
-  return read(fd, &c, 1) == 0;
+  return iwn_socket_recv(fd, &c, 1, 0) == 0;
 }
 
 ///////////////////////////////////////////////////////////////////////////
@@ -323,7 +339,7 @@ static void test_overflown_content_length(void) {
   char clen[32];
   snprintf(clen, sizeof(clen), "%zu", strlen(MARKER));
 
-  int fd = _connect();
+  iwn_fd_t fd = _connect();
   IW_TEST_ASSERT_FATAL(fd >= 0);
 
   // Valid request, the echoed body stays in the connection buffer
@@ -338,7 +354,7 @@ static void test_overflown_content_length(void) {
   IW_TEST_ASSERT_EQUAL(status, 400);
   IW_TEST_ASSERT_EQUAL(_occurrences(body, MARKER), 0);
   IW_TEST_ASSERT_EQUAL(body_len, strlen(body));
-  close(fd);
+  iwn_socket_close(fd);
 }
 
 static void test_overflown_chunk_size(void) {
@@ -348,7 +364,7 @@ static void test_overflown_chunk_size(void) {
   char clen[32];
   snprintf(clen, sizeof(clen), "%zu", strlen(MARKER));
 
-  int fd = _connect();
+  iwn_fd_t fd = _connect();
   IW_TEST_ASSERT_FATAL(fd >= 0);
 
   IW_TEST_ASSERT(_send_echo(fd, clen));
@@ -361,7 +377,7 @@ static void test_overflown_chunk_size(void) {
   IW_TEST_ASSERT(_read_response(fd, &status, body, sizeof(body), &body_len));
   IW_TEST_ASSERT_EQUAL(status, 400);
   IW_TEST_ASSERT_EQUAL(_occurrences(body, MARKER), 0);
-  close(fd);
+  iwn_socket_close(fd);
 
   // Non hex chunk size
   fd = _connect();
@@ -370,7 +386,7 @@ static void test_overflown_chunk_size(void) {
   IW_TEST_ASSERT(_read_response(fd, &status, body, sizeof(body), &body_len));
   IW_TEST_ASSERT_EQUAL(status, 400);
   IW_TEST_ASSERT_EQUAL(_occurrences(body, MARKER), 0);
-  close(fd);
+  iwn_socket_close(fd);
 
   // The server still accepts well formed chunked requests
   snprintf(clen, sizeof(clen), "%zx", strlen(MARKER));
@@ -380,7 +396,7 @@ static void test_overflown_chunk_size(void) {
   IW_TEST_ASSERT(_read_response(fd, &status, body, sizeof(body), &body_len));
   IW_TEST_ASSERT_EQUAL(status, 200);
   IW_TEST_ASSERT_STR_EQUAL(body, MARKER);
-  close(fd);
+  iwn_socket_close(fd);
 }
 
 /// Duplicated `Content-Length` headers must be rejected (RFC 9112).
@@ -389,7 +405,7 @@ static void test_duplicate_content_length(void) {
   size_t body_len = 0;
   char body[1024];
 
-  int fd = _connect();
+  iwn_fd_t fd = _connect();
   IW_TEST_ASSERT_FATAL(fd >= 0);
   IW_TEST_ASSERT(_writef(fd,
                          "POST /echo HTTP/1.1\r\n"
@@ -400,7 +416,7 @@ static void test_duplicate_content_length(void) {
   IW_TEST_ASSERT(_read_response(fd, &status, body, sizeof(body), &body_len));
   IW_TEST_ASSERT_EQUAL(status, 400);
   IW_TEST_ASSERT_EQUAL(_occurrences(body, MARKER), 0);
-  close(fd);
+  iwn_socket_close(fd);
 
   fd = _connect();
   IW_TEST_ASSERT_FATAL(fd >= 0);
@@ -413,7 +429,7 @@ static void test_duplicate_content_length(void) {
   IW_TEST_ASSERT(_read_response(fd, &status, body, sizeof(body), &body_len));
   IW_TEST_ASSERT_EQUAL(status, 400);
   IW_TEST_ASSERT_EQUAL(_occurrences(body, MARKER), 0);
-  close(fd);
+  iwn_socket_close(fd);
 }
 
 /// A streamed request body ignored by the handler must not desync the connection:
@@ -424,7 +440,7 @@ static void test_ignored_streamed_body(void) {
   size_t body_len = 0;
   char body[1024];
 
-  int fd = _connect();
+  iwn_fd_t fd = _connect();
   IW_TEST_ASSERT_FATAL(fd >= 0);
 
   IW_TEST_ASSERT(_send_echo(fd, "19"));
@@ -444,7 +460,7 @@ static void test_ignored_streamed_body(void) {
   IW_TEST_ASSERT_EQUAL(body_len, 0);
   IW_TEST_ASSERT_EQUAL(body[0], '\0');
   IW_TEST_ASSERT(_wait_eof(fd));
-  close(fd);
+  iwn_socket_close(fd);
 }
 
 /// A fully consumed streamed request keeps the connection reusable.
@@ -455,7 +471,7 @@ static void test_streamed_keep_alive(void) {
   char clen[32];
   snprintf(clen, sizeof(clen), "%zx", strlen(MARKER));
 
-  int fd = _connect();
+  iwn_fd_t fd = _connect();
   IW_TEST_ASSERT_FATAL(fd >= 0);
 
   IW_TEST_ASSERT(_send_chunked_echo(fd, clen));
@@ -467,7 +483,7 @@ static void test_streamed_keep_alive(void) {
   IW_TEST_ASSERT(_read_response(fd, &status, body, sizeof(body), &body_len));
   IW_TEST_ASSERT_EQUAL(status, 200);
   IW_TEST_ASSERT_STR_EQUAL(body, MARKER);
-  close(fd);
+  iwn_socket_close(fd);
 }
 
 /// Requests with ambiguous framing: `Transfer-Encoding` combined with
@@ -497,23 +513,23 @@ static void test_te_with_content_length(void) {
   };
 
   for (size_t i = 0; i < sizeof(reqs) / sizeof(reqs[0]); ++i) {
-    int fd = _connect();
+    iwn_fd_t fd = _connect();
     IW_TEST_ASSERT_FATAL(fd >= 0);
     IW_TEST_ASSERT(_write_all(fd, reqs[i], strlen(reqs[i])));
     IW_TEST_ASSERT(_read_response(fd, &status, body, sizeof(body), &body_len));
     IW_TEST_ASSERT_EQUAL(status, 400);
     IW_TEST_ASSERT_EQUAL(_occurrences(body, MARKER), 0);
-    close(fd);
+    iwn_socket_close(fd);
   }
 
   // Both headers are still accepted on their own
-  int fd = _connect();
+  iwn_fd_t fd = _connect();
   IW_TEST_ASSERT_FATAL(fd >= 0);
   IW_TEST_ASSERT(_send_echo(fd, "19"));
   IW_TEST_ASSERT(_read_response(fd, &status, body, sizeof(body), &body_len));
   IW_TEST_ASSERT_EQUAL(status, 200);
   IW_TEST_ASSERT_STR_EQUAL(body, MARKER);
-  close(fd);
+  iwn_socket_close(fd);
 
   fd = _connect();
   IW_TEST_ASSERT_FATAL(fd >= 0);
@@ -521,7 +537,7 @@ static void test_te_with_content_length(void) {
   IW_TEST_ASSERT(_read_response(fd, &status, body, sizeof(body), &body_len));
   IW_TEST_ASSERT_EQUAL(status, 200);
   IW_TEST_ASSERT_STR_EQUAL(body, MARKER);
-  close(fd);
+  iwn_socket_close(fd);
 }
 
 /// `Transfer-Encoding` field values of the request (RFC 9112 section 6.1).
@@ -550,13 +566,13 @@ static void test_transfer_encoding_value(void) {
   };
 
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
-    int fd = _connect();
+    iwn_fd_t fd = _connect();
     IW_TEST_ASSERT_FATAL(fd >= 0);
     IW_TEST_ASSERT(_write_all(fd, cases[i].request, strlen(cases[i].request)));
     IW_TEST_ASSERT(_read_response(fd, &status, body, sizeof(body), &body_len));
     IW_TEST_ASSERT_EQUAL(status, cases[i].status);
     IW_TEST_ASSERT_EQUAL(_occurrences(body, MARKER), 0);
-    close(fd);
+    iwn_socket_close(fd);
   }
 
   // The `chunked` coding is recognized case insensitively and around optional whitespace
@@ -570,13 +586,13 @@ static void test_transfer_encoding_value(void) {
   };
 
   for (size_t i = 0; i < sizeof(chunked_reqs) / sizeof(chunked_reqs[0]); ++i) {
-    int fd = _connect();
+    iwn_fd_t fd = _connect();
     IW_TEST_ASSERT_FATAL(fd >= 0);
     IW_TEST_ASSERT(_write_all(fd, chunked_reqs[i], strlen(chunked_reqs[i])));
     IW_TEST_ASSERT(_read_response(fd, &status, body, sizeof(body), &body_len));
     IW_TEST_ASSERT_EQUAL(status, 200);
     IW_TEST_ASSERT_STR_EQUAL(body, MARKER);
-    close(fd);
+    iwn_socket_close(fd);
   }
 }
 
@@ -587,13 +603,13 @@ static void test_request_head_quirks(void) {
   char body[1024];
 
   // A request without header fields is valid
-  int fd = _connect();
+  iwn_fd_t fd = _connect();
   IW_TEST_ASSERT_FATAL(fd >= 0);
   IW_TEST_ASSERT(_write_all(fd, "GET / HTTP/1.0\r\n\r\n", IW_LLEN("GET / HTTP/1.0\r\n\r\n")));
   IW_TEST_ASSERT(_read_response(fd, &status, body, sizeof(body), &body_len));
   IW_TEST_ASSERT_EQUAL(status, 200);
   IW_TEST_ASSERT_EQUAL(body_len, 0);
-  close(fd);
+  iwn_socket_close(fd);
 
   // Trailing OWS of the `Content-Length` value is ignored
   fd = _connect();
@@ -602,7 +618,7 @@ static void test_request_head_quirks(void) {
   IW_TEST_ASSERT(_read_response(fd, &status, body, sizeof(body), &body_len));
   IW_TEST_ASSERT_EQUAL(status, 200);
   IW_TEST_ASSERT_STR_EQUAL(body, MARKER);
-  close(fd);
+  iwn_socket_close(fd);
 
   // An empty `Content-Length` value is malformed
   fd = _connect();
@@ -614,7 +630,7 @@ static void test_request_head_quirks(void) {
                          "\r\n" MARKER));
   IW_TEST_ASSERT(_read_response(fd, &status, body, sizeof(body), &body_len));
   IW_TEST_ASSERT_EQUAL(status, 400);
-  close(fd);
+  iwn_socket_close(fd);
 
   // A header field name which is a prefix of `content-length` is not a content length
   fd = _connect();
@@ -627,7 +643,7 @@ static void test_request_head_quirks(void) {
   IW_TEST_ASSERT(_read_response(fd, &status, body, sizeof(body), &body_len));
   IW_TEST_ASSERT_EQUAL(status, 200);
   IW_TEST_ASSERT_EQUAL(body_len, 0);
-  close(fd);
+  iwn_socket_close(fd);
 
   // Chunked trailer section is accepted and ignored
   fd = _connect();
@@ -641,7 +657,35 @@ static void test_request_head_quirks(void) {
   IW_TEST_ASSERT(_read_response(fd, &status, body, sizeof(body), &body_len));
   IW_TEST_ASSERT_EQUAL(status, 200);
   IW_TEST_ASSERT_STR_EQUAL(body, MARKER);
-  close(fd);
+  iwn_socket_close(fd);
+}
+
+static int _wf_echo(struct iwn_wf_req *req, void *data) {
+  return iwn_http_response_write(req->http, 200, "application/octet-stream", req->body, req->body_len) ? 1 : -1;
+}
+
+static void test_wf_binary_stream(void) {
+  static const char request[]
+    = "POST /binary HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n"
+      "3\r\na\r\n\r\n3\r\n\x1a\0z\r\n0\r\n\r\n";
+  struct iwn_wf_ctx *ctx;
+  IW_TEST_ASSERT_EQUAL_FATAL(iwn_wf_create(0, &ctx), 0);
+  IW_TEST_ASSERT_EQUAL_FATAL(iwn_wf_route(&(struct iwn_wf_route) {
+    .ctx = ctx, .pattern = "/binary", .flags = IWN_WF_POST, .handler = _wf_echo
+  }, 0), 0);
+  IW_TEST_ASSERT_EQUAL_FATAL(iwn_wf_server(&(struct iwn_wf_server_spec) {
+    .listen = TEST_HOST, .port = TEST_PORT + 1, .poller = poller,
+  }, ctx), 0);
+  iwn_fd_t fd = _connect_port(TEST_PORT + 1);
+  IW_TEST_ASSERT_FATAL(fd >= 0);
+  char body[16];
+  int status = 0;
+  size_t len = 0;
+  IW_TEST_ASSERT(_write_all(fd, request, sizeof(request) - 1));
+  IW_TEST_ASSERT(_read_response(fd, &status, body, sizeof(body), &len));
+  IW_TEST_ASSERT_EQUAL(status, 200);
+  IW_TEST_ASSERT(len == 6 && !memcmp(body, "a\r\n\x1a\0z", 6));
+  iwn_socket_close(fd);
 }
 
 int main(int argc, char *argv[]) {
@@ -655,6 +699,7 @@ int main(int argc, char *argv[]) {
     IW_TEST_CASE(test_request_head_quirks),
     IW_TEST_CASE(test_ignored_streamed_body),
     IW_TEST_CASE(test_streamed_keep_alive),
+    IW_TEST_CASE(test_wf_binary_stream),
   };
   return iw_test_run(argc, argv, IW_TEST_SUITE("http_parser1", cases, _suite_init, _suite_cleanup));
 }

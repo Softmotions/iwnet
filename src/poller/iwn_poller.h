@@ -4,6 +4,7 @@
 ///
 /// - On Linux `epoll` used.
 /// - On Apple, FreeBSD `kqueue` used.
+/// - On Windows `WSAPoll` used.
 
 #include <iowow/basedefs.h>
 
@@ -11,6 +12,12 @@
 #include <stdint.h>
 
 IW_EXTERN_C_START;
+
+#if defined(_WIN32)
+typedef intptr_t iwn_fd_t;
+#else
+typedef int iwn_fd_t;
+#endif
 
 #if defined(__FreeBSD__) || defined(__APPLE__) || defined(__NetBSD__) || defined(__OpenBSD__)
 #define IWN_KQUEUE
@@ -35,6 +42,12 @@ IW_EXTERN_C_START;
 #define IWN_POLLOUT     0x02U
 #define IWN_POLLONESHOT 0x04U
 #define IWN_POLLET      0x08U
+#elif defined(_WIN32)
+#define IWN_WIN32
+#define IWN_POLLIN      0x01U
+#define IWN_POLLOUT     0x02U
+#define IWN_POLLONESHOT 0x04U
+#define IWN_POLLET      0x08U
 #else
 #error "Unsupported operating system"
 #endif
@@ -50,7 +63,7 @@ typedef void (*iwn_poller_destroy_hook)(struct iwn_poller*);
 
 /// File descriptor poller monitoring task.
 struct iwn_poller_task {
-  int      fd;                                                   ///< File descriptor beeng polled
+  iwn_fd_t fd;                                                   ///< File descriptor beeng polled
   void    *user_data;                                            ///< Arbitrary user data associated with poller_task
   int64_t  (*on_ready)(const struct iwn_poller_task*, uint32_t); ///< On fd event ready
   void     (*on_dispose)(const struct iwn_poller_task*);         ///< On destroy handler
@@ -112,21 +125,21 @@ IW_EXPORT iwrc iwn_poller_create(int num_threads, int one_shot_events, struct iw
 /// Registers polling fd task.
 IW_EXPORT iwrc iwn_poller_add(const struct iwn_poller_task *task);
 
-IW_EXPORT iwrc iwn_poller_add2(const struct iwn_poller_task *task, int *out_fd);
+IW_EXPORT iwrc iwn_poller_add2(const struct iwn_poller_task *task, iwn_fd_t *out_fd);
 
 /// Returns true if the given `fd` managed by poller.
-IW_EXPORT bool iwn_poller_fd_is_managed(struct iwn_poller*, int fd);
+IW_EXPORT bool iwn_poller_fd_is_managed(struct iwn_poller*, iwn_fd_t fd);
 
-IW_EXPORT bool iwn_poller_fd_ref(struct iwn_poller*, int fd, int refs);
+IW_EXPORT bool iwn_poller_fd_ref(struct iwn_poller*, iwn_fd_t fd, int refs);
 
 /// Activates a set of `events` defined by @ref iwn_poller_flags on managed `fd`.
-IW_EXPORT iwrc iwn_poller_arm_events(struct iwn_poller*, int fd, uint32_t events);
+IW_EXPORT iwrc iwn_poller_arm_events(struct iwn_poller*, iwn_fd_t fd, uint32_t events);
 
 /// Set timeout for polled file descriptor.
-IW_EXPORT void iwn_poller_set_timeout(struct iwn_poller*, int fd, long timeout_sec);
+IW_EXPORT void iwn_poller_set_timeout(struct iwn_poller*, iwn_fd_t fd, long timeout_sec);
 
 /// Remove `fd` from poller and dispose all associated resources.
-IW_EXPORT void iwn_poller_remove(struct iwn_poller*, int fd);
+IW_EXPORT void iwn_poller_remove(struct iwn_poller*, iwn_fd_t fd);
 
 /// Wake up a poller event loop.
 IW_EXPORT void iwn_poller_poke(struct iwn_poller*);
@@ -173,11 +186,11 @@ IW_EXPORT bool iwn_poller_alive(struct iwn_poller*);
 ///
 /// Such a request is applied by the poller when the callback returns, so a non zero
 /// result proves that the request reached the poller.
-IW_EXPORT uint32_t iwn_poller_armed_events(struct iwn_poller*, int fd);
+IW_EXPORT uint32_t iwn_poller_armed_events(struct iwn_poller*, iwn_fd_t fd);
 
 /// Runs a given `probe` callback in the context of polled filed descriptor `fd`.
 /// All fd related data structures will be alive during callback call.
-IW_EXPORT bool iwn_poller_probe(struct iwn_poller*, int fd, iwn_poller_probe_fn probe, void *fn_user_data);
+IW_EXPORT bool iwn_poller_probe(struct iwn_poller*, iwn_fd_t fd, iwn_poller_probe_fn probe, void *fn_user_data);
 
 IW_EXPORT iwrc iwn_poller_add_destroy_hook(struct iwn_poller*, iwn_poller_destroy_hook hook);
 

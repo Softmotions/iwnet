@@ -23,6 +23,7 @@
  */
 
 #include "inner.h"
+#include "vtables.h"
 
 /* see bearssl_block.h */
 void
@@ -72,13 +73,4 @@ br_aes_big_ctr_run(const br_aes_big_ctr_keys *ctx,
 }
 
 /* see bearssl_block.h */
-const br_block_ctr_class br_aes_big_ctr_vtable = {
-	sizeof(br_aes_big_ctr_keys),
-	16,
-	4,
-	(void (*)(const br_block_ctr_class **, const void *, size_t))
-		&br_aes_big_ctr_init,
-	(uint32_t (*)(const br_block_ctr_class *const *,
-		const void *, uint32_t, void *, size_t))
-		&br_aes_big_ctr_run
-};
+BR_CTR_VTABLE(br_aes_big_ctr);

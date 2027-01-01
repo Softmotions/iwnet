@@ -1,10 +1,14 @@
+// Send data through a managed child's pipes and verify the bytes and exit
+// status after the readers have drained. Windows also passes handles via argv.
 #include "iwtests.h"
 #include "iwn_proc.h"
 
 #include <iowow/iwlog.h>
 #include <iowow/iwxstr.h>
 
+#if !defined(_WIN32)
 #include <sys/wait.h>
+#endif
 #include <signal.h>
 #include <pthread.h>
 #include <string.h>
@@ -51,7 +55,7 @@ static void _on_echo1_exit(const struct iwn_proc_ctx *ctx) {
 }
 
 static void test_echo_stdout(void) {
-  int pid;
+  pid_t pid;
   iwrc rc = 0;
 
   iwxstr_clear(xstdout);
@@ -62,7 +66,11 @@ static void test_echo_stdout(void) {
 
   RCC(rc, finish, iwn_proc_spawn(&(struct iwn_proc_spec) {
     .poller = poller,
+#if defined(_WIN32)
+    .path = "./echo.exe",
+#else
     .path = "./echo",
+#endif
     .on_stdout = _on_echo_stdout,
     .on_stderr = _on_echo_stderr,
     .on_exit = _on_echo1_exit,
@@ -87,7 +95,7 @@ finish:
 }
 
 static void test_echo_stderr(void) {
-  int pid;
+  pid_t pid;
   iwrc rc = 0;
 
   iwxstr_clear(xstdout);
@@ -98,7 +106,11 @@ static void test_echo_stderr(void) {
 
   RCC(rc, finish, iwn_proc_spawn(&(struct iwn_proc_spec) {
     .poller = poller,
+#if defined(_WIN32)
+    .path = "./echo.exe",
+#else
     .path = "./echo",
+#endif
     .args = (const char*[]) { "-stderr", 0 },
     .on_stdout = _on_echo_stdout,
     .on_stderr = _on_echo_stderr,
@@ -126,10 +138,59 @@ finish:
   IW_TEST_ASSERT_EQUAL_FATAL(rc, 0);
 }
 
+#ifdef _WIN32
+
+static iwrc _data_args(struct iwn_proc_fork_child_ctx *ctx) {
+  char fd[16];
+  ctx->cmd_arg_append(ctx, "-data");
+  snprintf(fd, sizeof(fd), "%d", ctx->comm_fds[2]);
+  ctx->cmd_arg_append(ctx, fd);
+  snprintf(fd, sizeof(fd), "%d", ctx->comm_fds[1]);
+  ctx->cmd_arg_append(ctx, fd);
+  return 0;
+}
+
+static void test_data_channels(void) {
+  pid_t pid;
+  char data[8193];
+  memset(data, 'a', sizeof(data));
+  iwxstr_clear(xstdout);
+  code = -1;
+  IW_TEST_ASSERT_EQUAL_FATAL(iwn_poller_create(1, 1, &poller), 0);
+  iwrc rc = iwn_proc_spawn(&(struct iwn_proc_spec) {
+    .poller = poller,
+    .path = "./echo.exe",
+    .on_fork_child = _data_args,
+    .write_datain = true,
+    .on_dataout = _on_echo_stdout,
+    .on_exit = _on_echo1_exit,
+  }, &pid);
+  IW_TEST_ASSERT_EQUAL_FATAL(rc, 0);
+  IW_TEST_ASSERT_EQUAL(iwn_proc_datain_write(pid, data, sizeof(data), true), 0);
+  bool timeout = false;
+  IW_TEST_ASSERT_EQUAL(iwn_proc_wait_timeout(pid, 3000, &timeout), 0);
+  IW_TEST_ASSERT_FALSE(timeout);
+  if (timeout) {
+    iwn_proc_kill(pid, SIGTERM);
+    iwn_proc_wait(pid);
+  }
+  IW_TEST_ASSERT_EQUAL(code, 0);
+  IW_TEST_ASSERT_EQUAL(iwxstr_size(xstdout), sizeof(data));
+  if (iwxstr_size(xstdout) == sizeof(data)) {
+    IW_TEST_ASSERT_EQUAL(memcmp(iwxstr_ptr(xstdout), data, sizeof(data)), 0);
+  }
+  iwn_poller_destroy(&poller);
+}
+
+#endif
+
 int main(int argc, char *argv[]) {
   static const struct iw_test_case cases[] = {
     IW_TEST_CASE(test_echo_stdout),
     IW_TEST_CASE(test_echo_stderr),
+#ifdef _WIN32
+    IW_TEST_CASE(test_data_channels),
+#endif
   };
   return iw_test_run(argc, argv, IW_TEST_SUITE("poller_proc", cases, suite_init, suite_cleanup));
 }

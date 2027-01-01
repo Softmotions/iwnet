@@ -23,6 +23,7 @@
  */
 
 #include "inner.h"
+#include "vtables.h"
 
 /* see bearssl_block.h */
 void
@@ -74,12 +75,4 @@ br_des_tab_cbcdec_run(const br_des_tab_cbcdec_keys *ctx,
 }
 
 /* see bearssl_block.h */
-const br_block_cbcdec_class br_des_tab_cbcdec_vtable = {
-	sizeof(br_des_tab_cbcdec_keys),
-	8,
-	3,
-	(void (*)(const br_block_cbcdec_class **, const void *, size_t))
-		&br_des_tab_cbcdec_init,
-	(void (*)(const br_block_cbcdec_class *const *, void *, void *, size_t))
-		&br_des_tab_cbcdec_run
-};
+BR_CBC_VTABLE(br_des_tab_cbcdec, br_block_cbcdec_class, 8, 3);

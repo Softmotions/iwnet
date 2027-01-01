@@ -61,16 +61,17 @@ gen_chapol_process(br_sslrec_chapol_context *cc,
 }
 
 static void
-in_chapol_init(br_sslrec_chapol_context *cc,
+in_chapol_init(const br_sslrec_in_chapol_class **ctx,
 	br_chacha20_run ichacha, br_poly1305_run ipoly,
 	const void *key, const void *iv)
 {
+	br_sslrec_chapol_context *cc = (br_sslrec_chapol_context*) ctx;
 	cc->vtable.in = &br_sslrec_in_chapol_vtable;
 	gen_chapol_init(cc, ichacha, ipoly, key, iv);
 }
 
 static int
-chapol_check_length(const br_sslrec_chapol_context *cc, size_t rlen)
+chapol_check_length(const br_sslrec_in_class *const *cc, size_t rlen)
 {
 	/*
 	 * Overhead is just the authentication tag (16 bytes).
@@ -80,9 +81,10 @@ chapol_check_length(const br_sslrec_chapol_context *cc, size_t rlen)
 }
 
 static unsigned char *
-chapol_decrypt(br_sslrec_chapol_context *cc,
+chapol_decrypt(const br_sslrec_in_class **ctx,
 	int record_type, unsigned version, void *data, size_t *data_len)
 {
+	br_sslrec_chapol_context *cc = (br_sslrec_chapol_context*) ctx;
 	unsigned char *buf;
 	size_t u, len;
 	unsigned char tag[16];
@@ -106,29 +108,24 @@ chapol_decrypt(br_sslrec_chapol_context *cc,
 const br_sslrec_in_chapol_class br_sslrec_in_chapol_vtable = {
 	{
 		sizeof(br_sslrec_chapol_context),
-		(int (*)(const br_sslrec_in_class *const *, size_t))
-			&chapol_check_length,
-		(unsigned char *(*)(const br_sslrec_in_class **,
-			int, unsigned, void *, size_t *))
-			&chapol_decrypt
+		&chapol_check_length,
+		&chapol_decrypt
 	},
-	(void (*)(const br_sslrec_in_chapol_class **,
-		br_chacha20_run, br_poly1305_run,
-		const void *, const void *))
-		&in_chapol_init
+	&in_chapol_init
 };
 
 static void
-out_chapol_init(br_sslrec_chapol_context *cc,
+out_chapol_init(const br_sslrec_out_chapol_class **ctx,
 	br_chacha20_run ichacha, br_poly1305_run ipoly,
 	const void *key, const void *iv)
 {
+	br_sslrec_chapol_context *cc = (br_sslrec_chapol_context*) ctx;
 	cc->vtable.out = &br_sslrec_out_chapol_vtable;
 	gen_chapol_init(cc, ichacha, ipoly, key, iv);
 }
 
 static void
-chapol_max_plaintext(const br_sslrec_chapol_context *cc,
+chapol_max_plaintext(const br_sslrec_out_class *const *cc,
 	size_t *start, size_t *end)
 {
 	size_t len;
@@ -142,9 +139,10 @@ chapol_max_plaintext(const br_sslrec_chapol_context *cc,
 }
 
 static unsigned char *
-chapol_encrypt(br_sslrec_chapol_context *cc,
+chapol_encrypt(const br_sslrec_out_class **ctx,
 	int record_type, unsigned version, void *data, size_t *data_len)
 {
+	br_sslrec_chapol_context *cc = (br_sslrec_chapol_context*) ctx;
 	unsigned char *buf;
 	size_t len;
 
@@ -163,15 +161,8 @@ chapol_encrypt(br_sslrec_chapol_context *cc,
 const br_sslrec_out_chapol_class br_sslrec_out_chapol_vtable = {
 	{
 		sizeof(br_sslrec_chapol_context),
-		(void (*)(const br_sslrec_out_class *const *,
-			size_t *, size_t *))
-			&chapol_max_plaintext,
-		(unsigned char *(*)(const br_sslrec_out_class **,
-			int, unsigned, void *, size_t *))
-			&chapol_encrypt
+		&chapol_max_plaintext,
+		&chapol_encrypt
 	},
-	(void (*)(const br_sslrec_out_chapol_class **,
-		br_chacha20_run, br_poly1305_run,
-		const void *, const void *))
-		&out_chapol_init
+	&out_chapol_init
 };

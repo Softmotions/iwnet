@@ -14,8 +14,18 @@ if { !defined { IWNET_PUBLIC_HEADERS_DESTINATION }
   }
 }
 
+if { defined { SYSTEM_WINDOWS }
+  set { TEST_EXE .exe }
+  if { defined { SYSTEM_CROSS }
+    set { TEST_RUNNER ${SYSTEM_RUNNER wine} }
+  }
+}
+
 set {
   LDFLAGS_TEST
+  if { defined { SYSTEM_WINDOWS }
+    -static
+  }
   ${LIBIWNET_A}
   ..${LDFLAGS}
 }
@@ -91,22 +101,22 @@ run {
 install { ${INSTALL_LIB_DIR} ${LIBIWNET_A} }
 
 if { ${IWNET_BUILD_SHARED_LIBS} 
-  if {!defined {SYSTEM_DARWIN}
+  if { defined { SYSTEM_WINDOWS }
     set {
       LIBIWNET_SO_BASE
-      libiwnet.so
+      libiwnet.dll
     }
     set {
       LIBIWNET_SO_BIN
-      ^{${LIBIWNET_SO_BASE} . ${META_VERSION}}
+      ${LIBIWNET_SO_BASE}
     }
     set {
-      LIBIWNET_SO_NAME
-      ^{${LIBIWNET_SO_BASE} . ${META_VERSION_MAJOR}}
+      LIBIWNET_IMPLIB
+      libiwnet.dll.a
     }
     run {
-      exec { ${CC} -shared -o ${LIBIWNET_SO_BIN}  ${CC_OBJS} ${LDFLAGS} }
-      if { ${STRIP_CMD} 
+      exec { ${CC} -shared -Wl,--out-implib=libiwnet.dll.a -o ${LIBIWNET_SO_BIN} ${CC_OBJS} ${LDFLAGS} }
+      if { ${STRIP_CMD}
         exec { ${STRIP_CMD} ${LIBIWNET_SO_BIN} }
       }
       consumes {
@@ -114,49 +124,77 @@ if { ${IWNET_BUILD_SHARED_LIBS}
       }
       produces {
         ${LIBIWNET_SO_BIN}
+        ${LIBIWNET_IMPLIB}
       }
     }
+    install { ${INSTALL_LIB_DIR} ${LIBIWNET_SO_BIN} ${LIBIWNET_IMPLIB} }
   } else {
-    set {
-      LIBIWNET_SO_BASE
-      libiwnet.dylib
-    }
-    set {
-      LIBIWNET_SO_BIN
-      ^{libiwnet. ${META_VERSION} .dylib}
-    }
-    set {
-      LIBIWNET_SO_NAME
-      ^{libiwnet. ${META_VERSION_MAJOR} .dylib}
+    if {!defined {SYSTEM_DARWIN}
+      set {
+        LIBIWNET_SO_BASE
+        libiwnet.so
+      }
+      set {
+        LIBIWNET_SO_BIN
+        ^{${LIBIWNET_SO_BASE} . ${META_VERSION}}
+      }
+      set {
+        LIBIWNET_SO_NAME
+        ^{${LIBIWNET_SO_BASE} . ${META_VERSION_MAJOR}}
+      }
+      run {
+        exec { ${CC} -shared -o ${LIBIWNET_SO_BIN}  ${CC_OBJS} ${LDFLAGS} }
+        if { ${STRIP_CMD}
+          exec { ${STRIP_CMD} ${LIBIWNET_SO_BIN} }
+        }
+        consumes {
+          ${CC_OBJS}
+        }
+        produces {
+          ${LIBIWNET_SO_BIN}
+        }
+      }
+    } else {
+      set {
+        LIBIWNET_SO_BASE
+        libiwnet.dylib
+      }
+      set {
+        LIBIWNET_SO_BIN
+        ^{libiwnet. ${META_VERSION} .dylib}
+      }
+      set {
+        LIBIWNET_SO_NAME
+        ^{libiwnet. ${META_VERSION_MAJOR} .dylib}
+      }
+      run {
+        exec { ${CC} -dynamiclib
+          -install_name ^{@rpath/ ${LIBIWNET_SO_BASE}}
+          -compatibility_version ${META_VERSION_MAJOR}
+          -current_version ${META_VERSION}
+          -o ${LIBIWNET_SO_BIN}
+          ${CC_OBJS} ${LDFLAGS}
+        }
+        if { ${STRIP_CMD}
+          exec { ${STRIP_CMD} ${LIBIWNET_SO_BIN} }
+        }
+        consumes {
+          ${CC_OBJS}
+        }
+        produces {
+          ${LIBIWNET_SO_BIN}
+        }
+      }
     }
     run {
-      exec { ${CC} -dynamiclib  
-        -install_name ^{@rpath/ ${LIBIWNET_SO_BASE}} 
-        -compatibility_version ${META_VERSION_MAJOR}
-        -current_version ${META_VERSION}
-        -o ${LIBIWNET_SO_BIN} 
-        ${CC_OBJS} ${LDFLAGS}
-      }
-      if { ${STRIP_CMD} 
-        exec { ${STRIP_CMD} ${LIBIWNET_SO_BIN} }
-      }
+      exec { ln -sf ${LIBIWNET_SO_BIN} ${LIBIWNET_SO_NAME} }
+      exec { ln -sf ${LIBIWNET_SO_BIN} ${LIBIWNET_SO_BASE} }
       consumes {
-        ${CC_OBJS}
-      }
-      produces {
         ${LIBIWNET_SO_BIN}
       }
     }
+    install { ${INSTALL_LIB_DIR} ${LIBIWNET_SO_BIN} ${LIBIWNET_SO_BASE} ${LIBIWNET_SO_NAME} }
   }
-  run {
-    exec { ln -sf ${LIBIWNET_SO_BIN} ${LIBIWNET_SO_NAME} }
-    exec { ln -sf ${LIBIWNET_SO_BIN} ${LIBIWNET_SO_BASE} }
-    consumes {
-      ${LIBIWNET_SO_BIN}
-    }
-  }
-
-  install { ${INSTALL_LIB_DIR} ${LIBIWNET_SO_BIN} ${LIBIWNET_SO_BASE} ${LIBIWNET_SO_NAME} }
 }
 
 install { ${INSTALL_PKGCONFIG_DIR} libiwnet.pc }

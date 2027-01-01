@@ -9,12 +9,14 @@
 #include <string.h>
 #include <pthread.h>
 #include <signal.h>
+#if !defined(_WIN32)
 #include <sys/wait.h>
+#endif
 
 static struct iwn_poller *poller;
 static struct iwn_ws_client *ws;
 static int cnt;
-static int ws_server_pid;
+static pid_t ws_server_pid;
 
 static void on_connected(const struct iwn_ws_client_ctx *ctx) {
   IW_TEST_ASSERT_TRUE(iwn_ws_client_write_text(ctx->ws, "Test", sizeof("Test") - 1));
@@ -30,13 +32,20 @@ static void on_message(const struct iwn_ws_client_ctx *ctx, const char *buf, siz
 }
 
 static void _on_ws_server_exit(const struct iwn_proc_ctx *ctx) {
+#ifdef _WIN32
+  IW_TEST_ASSERT(WIFEXITED(ctx->wstatus) && WEXITSTATUS(ctx->wstatus) == 0);
+#endif
   fprintf(stderr, "On ws server exit\n");
   iwn_poller_shutdown_request(poller);
 }
 
 static void on_dispose(const struct iwn_ws_client_ctx *ctx) {
-  fprintf(stderr, "on_dispose Killing ws server: %d\n", ws_server_pid);
+#ifdef _WIN32
+  IW_TEST_ASSERT_EQUAL(iwn_proc_stdin_close(ws_server_pid), 0);
+#else
+  fprintf(stderr, "on_dispose Killing ws server: %lld\n", (long long) ws_server_pid);
   iwn_proc_kill(ws_server_pid, SIGINT);
+#endif
 }
 
 static void _on_ws_server_output(const struct iwn_proc_ctx *ctx, const char *buf, size_t len) {
@@ -67,7 +76,12 @@ static void test_ws_client_ssl(void) {
   RCC(rc, finish, iwn_poller_create(1, 1, &poller));
   RCC(rc, finish, iwn_proc_spawn(&(struct iwn_proc_spec) {
     .poller = poller,
+#if defined(_WIN32)
+    .path = "./ws_server1.exe",
+    .write_stdin = true,
+#else
     .path = "./ws_server1",
+#endif
     .args = (const char*[]) { "--ssl", 0 },
     .on_stdout = _on_ws_server_output,
     .on_stderr = _on_ws_server_output,

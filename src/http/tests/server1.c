@@ -123,11 +123,13 @@ int main(int argc, char *argv[]) {
   iwrc rc = 0;
   iwlog_init();
 
+#ifndef _WIN32
   signal(SIGPIPE, SIG_IGN);
   signal(SIGHUP, SIG_IGN);
   signal(SIGALRM, SIG_IGN);
   signal(SIGUSR1, SIG_IGN);
   signal(SIGUSR2, SIG_IGN);
+#endif
   if (signal(SIGTERM, _on_signal) == SIG_ERR) {
     return EXIT_FAILURE;
   }
@@ -182,9 +184,9 @@ int main(int argc, char *argv[]) {
   iwn_poller_poll(poller);
 
 finish:
+  iwn_poller_destroy(&poller);
   IW_TEST_ASSERT(rc == 0);
   IW_TEST_ASSERT(state & STATE_SERVER_DISPOSED);
   IW_TEST_ASSERT(state & STATE_CLOSED_ON_SIGNAL);
-  iwn_poller_destroy(&poller);
   return iw_test_failures() > 0 ? 1 : 0;
 }

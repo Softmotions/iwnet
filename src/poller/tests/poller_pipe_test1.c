@@ -1,5 +1,8 @@
+// Exercise edge-triggered pipe readiness and pass a byte through both ends
+// of the direct adapter. POSIX pipes require read/write instead of recv/send.
 #include "iwtests.h"
 #include "iwn_poller.h"
+#include "iwn_direct_poller_adapter.h"
 
 #include <iowow/iwlog.h>
 
@@ -13,11 +16,11 @@ static struct iwn_poller *poller;
 
 static iwrc _make_non_blocking(int fd) {
   int rci, flags;
-  while ((flags = fcntl(fd, F_GETFL, 0)) == -1 && errno == EINTR);
+  while ((flags = fcntl(fd, F_GETFL, 0)) == -1 && errno == EINTR) ;
   if (flags == -1) {
     return iwrc_set_errno(IW_ERROR_ERRNO, errno);
   }
-  while ((rci = fcntl(fd, F_SETFL, flags | O_NONBLOCK)) == -1 && errno == EINTR);
+  while ((rci = fcntl(fd, F_SETFL, flags | O_NONBLOCK)) == -1 && errno == EINTR) ;
   if (rci == -1) {
     return iwrc_set_errno(IW_ERROR_ERRNO, errno);
   }
@@ -72,6 +75,38 @@ finish:
   IW_TEST_ASSERT_EQUAL_FATAL(rc, 0);
 }
 
+static int64_t _adapter_write(struct iwn_poller_adapter *pa, void *data, uint32_t events) {
+  const uint8_t c = 'A';
+  IW_TEST_ASSERT_EQUAL(pa->write(pa, &c, 1), 1);
+  return IWN_POLLET;
+}
+
+static int64_t _adapter_read(struct iwn_poller_adapter *pa, void *data, uint32_t events) {
+  uint8_t c = 0;
+  IW_TEST_ASSERT_EQUAL(pa->read(pa, &c, 1), 1);
+  *(bool*) data = c == 'A';
+  iwn_poller_shutdown_request(pa->poller);
+  return -1;
+}
+
+static void _adapter_dispose(struct iwn_poller_adapter *pa, void *data) {
+}
+
+static void test_pipe_adapter(void) {
+  struct iwn_poller *p;
+  int ends[2];
+  bool received = false;
+  IW_TEST_ASSERT_EQUAL_FATAL(pipe(ends), 0);
+  IW_TEST_ASSERT_EQUAL_FATAL(iwn_poller_create(1, 1, &p), 0);
+  IW_TEST_ASSERT_EQUAL_FATAL(iwn_direct_poller_adapter(p, ends[0], _adapter_read, _adapter_dispose,
+                                                       &received, IWN_POLLIN, IWN_POLLET, 2), 0);
+  IW_TEST_ASSERT_EQUAL_FATAL(iwn_direct_poller_adapter(p, ends[1], _adapter_write, _adapter_dispose,
+                                                       0, IWN_POLLOUT, IWN_POLLET, 2), 0);
+  iwn_poller_poll(p);
+  iwn_poller_destroy(&p);
+  IW_TEST_ASSERT(received);
+}
+
 static void suite_cleanup(void) {
   iwn_poller_destroy(&poller);
   if (fds[0] > -1) {
@@ -85,6 +120,7 @@ static void suite_cleanup(void) {
 int main(int argc, char *argv[]) {
   static const struct iw_test_case cases[] = {
     IW_TEST_CASE(test_pipe_et),
+    IW_TEST_CASE(test_pipe_adapter),
   };
   iwlog_init();
   return iw_test_run(argc, argv, IW_TEST_SUITE("poller_pipe", cases, 0, suite_cleanup));

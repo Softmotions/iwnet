@@ -1,3 +1,22 @@
+# [Unreleased]
+
+- Added Windows x64 support with MinGW-w64 for HTTP/1.1, the web framework,
+  reverse proxy, WebSockets and BearSSL. Autark builds static and shared
+  libraries and can run the portable test suites under Wine.
+- Added a Windows poller backed by `WSAPoll` for sockets and timers. Socket
+  APIs now use `iwn_fd_t`, which is pointer-sized on Windows and remains
+  `int` on Unix. Unix domain sockets, s2n-tls, HTTP/2 and gRPC remain
+  unavailable on Windows.
+- Added Windows process management using `CreateProcess`, dedicated pipe
+  I/O threads and Job Objects for process groups.
+- Made `iwn_random.h`, `iwn_socket.h` and `vtables.h` public headers.
+  The Windows pkg-config file now exposes the Winsock and Advapi32 dependencies.
+- Fixed cleanup of streamed HTTP request bodies and preserved binary data
+  in uploads and file responses on Windows.
+- Fixed incompatible callback types and unaligned integer accesses in the
+  bundled BearSSL. Added regression tests for both issues.
+- Updated the pinned iowow dependency to v1.8.1.
+
 # [v1.8.2] - 2026-12-24
 
 - Updated to iowow v1.7.4: the fallback pthread spinlock shim now uses release atomic stores in

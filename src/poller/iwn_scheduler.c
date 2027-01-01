@@ -28,7 +28,7 @@ static void _on_dispose(const struct iwn_poller_task *t) {
   free(s);
 }
 
-iwrc iwn_schedule2(const struct iwn_scheduler_spec *spec, int *out_fd) {
+iwrc iwn_schedule2(const struct iwn_scheduler_spec *spec, iwn_fd_t *out_fd) {
   if (!spec || spec->timeout_ms < 1 || (!spec->task_fn && !spec->on_dispose) || !spec->poller) {
     return IW_ERROR_INVALID_ARGS;
   }

@@ -60,7 +60,9 @@ if { ${ENABLE_FUZZ}
 
 if { eq { ${BUILD_TYPE} Release }
   set {
-    STRIP_CMD strip --strip-debug
+    STRIP_CMD
+    ${TOOLCHAIN_STRIP strip}
+    --strip-debug
   }
 }
 
@@ -107,6 +109,14 @@ if { ${IW_LIBHIVE_REQUIRED}
 }
 
 set {
+  LDFLAGS_PKGCONF_PUBLIC
+  if { defined { SYSTEM_WINDOWS }
+    -lws2_32
+    -ladvapi32
+  }
+}
+
+set {
   LDFLAGS_PKGCONF
   ..${LDFLAGS_PKGCONF}
   if { defined { SYSTEM_WINDOWS }
@@ -122,6 +132,7 @@ set {
   LDFLAGS
   ..${LDFLAGS}
   ..@@{${PKGCONF} --libs --static libiowow}
+  ..${LDFLAGS_PKGCONF_PUBLIC}
   ..${LDFLAGS_PKGCONF}
   ..${SANITIZER_FLAGS}
 }
@@ -191,6 +202,7 @@ set {
   if { defined { SYSTEM_WINDOWS } 
     -D__USE_MINGW_ANSI_STDIO
     -Wno-pedantic-ms-format
+    -DWIN32_LEAN_AND_MEAN
   }
   if { defined { IW_BLOCKS } 
     -fblocks

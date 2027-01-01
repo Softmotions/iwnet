@@ -1,5 +1,4 @@
 #include <assert.h>
-#include <err.h>
 #include <errno.h>
 #include <limits.h>
 #include <stddef.h>
