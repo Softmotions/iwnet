@@ -23,6 +23,9 @@
  */
 
 #include "inner.h"
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
 #include "vtables.h"
 
 #define F(B, C, D)     ((((C) ^ (D)) & (B)) ^ (D))

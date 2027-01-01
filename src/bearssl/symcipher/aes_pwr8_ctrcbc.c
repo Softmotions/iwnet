@@ -24,9 +24,9 @@
 
 #define BR_POWER_ASM_MACROS   1
 #include "inner.h"
-#include "vtables.h"
 
 #if BR_POWER8
+#include "vtables.h"
 
 /* see bearssl_block.h */
 const br_block_ctrcbc_class *

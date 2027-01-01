@@ -23,6 +23,9 @@
  */
 
 #include "inner.h"
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
 
 #if 0
 /* obsolete */
@@ -279,8 +282,10 @@
  * may start at a larger offset (e.g. because of an explicit IV).
  */
 
-#define MAX_OUT_OVERHEAD    85
-#define MAX_IN_OVERHEAD    325
+enum {
+  MAX_OUT_OVERHEAD = 85,
+  MAX_IN_OVERHEAD  = 325,
+};
 
 /* see inner.h */
 void

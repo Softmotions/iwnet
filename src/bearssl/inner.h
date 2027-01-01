@@ -25,11 +25,11 @@
 #ifndef INNER_H__
 #define INNER_H__
 
-#include <string.h>
+#include <string.h> // IWYU pragma: export
 #include <limits.h>
 
-#include "config.h"
-#include "bearssl.h"
+#include "config.h"  // IWYU pragma: keep
+#include "bearssl.h" // IWYU pragma: export
 
 /*
  * On MSVC, disable the warning about applying unary minus on an

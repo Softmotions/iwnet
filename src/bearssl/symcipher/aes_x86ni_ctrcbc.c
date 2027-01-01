@@ -24,6 +24,7 @@
 
 #define BR_ENABLE_INTRINSICS   1
 #include "inner.h"
+#include <stddef.h>
 #include "vtables.h"
 
 #if BR_AES_X86NI
@@ -79,7 +80,7 @@ br_aes_x86ni_ctrcbc_ctr(const br_aes_x86ni_ctrcbc_keys *ctx,
 	 * Decode the counter in big-endian and pre-increment the other
 	 * three counters.
 	 */
-	ivx0 = _mm_shuffle_epi8(_mm_loadu_si128((void *)ctr), erev);
+  ivx0 = _mm_shuffle_epi8(_mm_loadu_si128(ctr), erev);
 	ivx1 = _mm_add_epi64(ivx0, one);
 	ivx1 = _mm_sub_epi64(ivx1,
 		_mm_slli_si128(_mm_cmpeq_epi64(ivx1, zero), 8));
@@ -249,7 +250,7 @@ br_aes_x86ni_ctrcbc_ctr(const br_aes_x86ni_ctrcbc_keys *ctx,
 	 * Write back new counter value. The loop took care to put the
 	 * right counter value in ivx0.
 	 */
-	_mm_storeu_si128((void *)ctr, _mm_shuffle_epi8(ivx0, erev));
+  _mm_storeu_si128(ctr, _mm_shuffle_epi8(ivx0, erev));
 }
 
 /* see bearssl_block.h */

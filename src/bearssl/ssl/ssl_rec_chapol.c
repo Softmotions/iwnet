@@ -23,6 +23,9 @@
  */
 
 #include "inner.h"
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
 
 static void
 gen_chapol_init(br_sslrec_chapol_context *cc,

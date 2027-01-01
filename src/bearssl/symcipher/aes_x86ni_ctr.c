@@ -24,6 +24,9 @@
 
 #define BR_ENABLE_INTRINSICS   1
 #include "inner.h"
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
 #include "vtables.h"
 
 #if BR_AES_X86NI

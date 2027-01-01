@@ -25,6 +25,7 @@
 #ifndef BR_BEARSSL_H__
 #define BR_BEARSSL_H__
 
+// IWYU pragma: begin_exports
 #include <stddef.h>
 #include <stdint.h>
 
@@ -136,6 +137,7 @@
 #include "bearssl_ssl.h"
 #include "bearssl_x509.h"
 #include "bearssl_pem.h"
+// IWYU pragma: end_exports
 
 #ifdef __cplusplus
 extern "C" {

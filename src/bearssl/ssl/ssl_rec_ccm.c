@@ -23,6 +23,8 @@
  */
 
 #include "inner.h"
+#include <stddef.h>
+#include <string.h>
 
 /*
  * CCM initialisation. This does everything except setting the vtable,

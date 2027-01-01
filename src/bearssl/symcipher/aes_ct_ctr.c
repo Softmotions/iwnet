@@ -23,6 +23,8 @@
  */
 
 #include "inner.h"
+#include <stddef.h>
+#include <stdint.h>
 #include "vtables.h"
 
 /* see bearssl_block.h */

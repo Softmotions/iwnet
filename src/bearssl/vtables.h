@@ -1,6 +1,6 @@
 #pragma once
 
-#include "bearssl.h"
+#include "bearssl.h" // IWYU pragma: export
 
 /*
  * The first field of each context is its vtable pointer. Keep the public

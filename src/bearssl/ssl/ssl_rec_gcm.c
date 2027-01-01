@@ -23,6 +23,9 @@
  */
 
 #include "inner.h"
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
 
 /*
  * GCM initialisation. This does everything except setting the vtable,

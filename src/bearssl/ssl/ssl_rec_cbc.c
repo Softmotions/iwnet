@@ -23,6 +23,9 @@
  */
 
 #include "inner.h"
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
 
 static void
 in_cbc_init(const br_sslrec_in_cbc_class **ctx,
@@ -143,7 +146,7 @@ cbc_decrypt(const br_sslrec_in_class **ctx,
 	 */
 	pad_len = buf[max_len];
 	good = LE(pad_len, (uint32_t)(max_len - min_len));
-	len = MUX(good, (uint32_t)(max_len - pad_len), min_len);
+  len = MUX(good, max_len - pad_len, min_len);
 
 	/*
 	 * Check padding contents: all padding bytes must be equal to
@@ -162,7 +165,7 @@ cbc_decrypt(const br_sslrec_in_class **ctx,
 	 * min_len and max_len are also adjusted to the minimum and
 	 * maximum lengths of the plaintext alone (without the MAC).
 	 */
-	len_withmac = (uint32_t)len;
+  len_withmac = len;
 	len_nomac = len_withmac - cc->mac_len;
 	min_len -= cc->mac_len;
 	rot_count = 0;
