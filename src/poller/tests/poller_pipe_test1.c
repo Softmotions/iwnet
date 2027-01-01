@@ -1,11 +1,15 @@
 // Exercise edge-triggered pipe readiness and pass a byte through both ends
 // of the direct adapter. POSIX pipes require read/write instead of recv/send.
+// Reuse a descriptor inside a dispose callback to check cleanup ownership.
 #include "iwtests.h"
+#include "iwn_poller_adapter.h"
 #include "iwn_poller.h"
 #include "iwn_direct_poller_adapter.h"
 
+#include <iowow/basedefs.h>
 #include <iowow/iwlog.h>
 
+#include <stdint.h>
 #include <unistd.h>
 #include <errno.h>
 #include <string.h>
@@ -107,6 +111,31 @@ static void test_pipe_adapter(void) {
   IW_TEST_ASSERT(received);
 }
 
+static void _reuse_peer_fd(const struct iwn_poller_task *task) {
+  int *pair = task->user_data;
+  int other = task->fd == pair[0] ? pair[1] : pair[0];
+  if (pair[2] == -1) {
+    pair[2] = other;
+    iwn_poller_remove(task->poller, other);
+    IW_TEST_ASSERT_EQUAL(dup2(task->fd, other), other);
+  }
+}
+
+static void test_dispose_reused_fd(void) {
+  struct iwn_poller *p = 0;
+  int pair[3] = { -1, -1, -1 };
+  IW_TEST_ASSERT_EQUAL_FATAL(iwn_poller_create(1, 1, &p), 0);
+  IW_TEST_ASSERT_EQUAL_FATAL(pipe(pair), 0);
+  for (int i = 0; i < 2; ++i) {
+    IW_TEST_ASSERT_EQUAL_FATAL(iwn_poller_add(&(struct iwn_poller_task) {
+      .poller = p, .fd = pair[i], .events = i ? IWN_POLLOUT : IWN_POLLIN,
+      .on_dispose = _reuse_peer_fd, .user_data = pair,
+    }), 0);
+  }
+  iwn_poller_destroy(&p);
+  IW_TEST_ASSERT_EQUAL(close(pair[2]), 0);
+}
+
 static void suite_cleanup(void) {
   iwn_poller_destroy(&poller);
   if (fds[0] > -1) {
@@ -121,6 +150,7 @@ int main(int argc, char *argv[]) {
   static const struct iw_test_case cases[] = {
     IW_TEST_CASE(test_pipe_et),
     IW_TEST_CASE(test_pipe_adapter),
+    IW_TEST_CASE(test_dispose_reused_fd),
   };
   iwlog_init();
   return iw_test_run(argc, argv, IW_TEST_SUITE("poller_pipe", cases, 0, suite_cleanup));

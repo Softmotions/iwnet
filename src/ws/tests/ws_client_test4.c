@@ -1,13 +1,19 @@
+// Disconnect twice and require the third connection to exchange a message.
+// Bound the wait in case a stale hangup closes the reconnect timer.
 #include "iwtests.h"
 #include "iwn_proc.h"
+#include "iwn_scheduler.h"
 #include "iwn_ws_client.h"
 #include "iwn_tests_tls.h"
 
+#include <iowow/basedefs.h>
 #include <iowow/iwlog.h>
 
+#include <stdint.h>
+#include <stdio.h>
+#include <sys/types.h>
 #include <stdlib.h>
 #include <string.h>
-#include <pthread.h>
 #include <signal.h>
 
 static struct iwn_poller *poller;
@@ -73,6 +79,11 @@ static void _on_ws_server_exit(const struct iwn_proc_ctx *ctx) {
   iwn_poller_shutdown_request(poller);
 }
 
+static void _reconnect_timeout(void *data) {
+  IW_TEST_FAIL("WebSocket reconnect timed out");
+  iwn_poller_shutdown_request(poller);
+}
+
 static void test_ws_client_reconnect(void) {
   iwrc rc = 0;
 
@@ -83,6 +94,11 @@ static void test_ws_client_reconnect(void) {
   }
 
   RCC(rc, finish, iwn_poller_create(1, 1, &poller));
+  RCC(rc, finish, iwn_schedule(&(struct iwn_scheduler_spec) {
+    .poller = poller,
+    .timeout_ms = 10000,
+    .task_fn = _reconnect_timeout
+  }));
   RCC(rc, finish, iwn_proc_spawn(&(struct iwn_proc_spec) {
     .poller = poller,
 #if defined(_WIN32)

@@ -4,14 +4,14 @@
 #include "iwn_socket.h"
 #endif
 
-#include <iowow/iwutils.h>
+#include <iowow/basedefs.h>
 #include <iowow/iwlog.h>
 #include <iowow/iwp.h>
 #include <iowow/iwtp.h>
 #include <iowow/iwhmap.h>
-#include <iowow/iwth.h>
 #include <iowow/iwarr.h>
 
+#include <stdint.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -40,13 +40,17 @@
 #include <sys/eventfd.h>
 #endif
 
-#define SLOT_REMOVE_PENDING 0x01U
-#define SLOT_REMOVED        0x02U
-#define SLOT_PROCESSING     0x04U
-#define SLOT_UNSUBSCRIBED   0x08U
+enum {
+  SLOT_REMOVE_PENDING = 0x01U,
+  SLOT_REMOVED        = 0x02U,
+  SLOT_PROCESSING     = 0x04U,
+  SLOT_UNSUBSCRIBED   = 0x08U,
+};
 
-#define REF_SET_LOCKED 0x01U
-#define REF_LOCKED     0x02U
+enum {
+  REF_SET_LOCKED = 0x01U,
+  REF_LOCKED     = 0x02U,
+};
 
 struct iwn_poller {
   int fd;
@@ -280,24 +284,22 @@ static bool _slot_unref(struct poller_slot *s, uint8_t flags) {
   return destroy;
 }
 
-static iwrc _slot_ref(struct poller_slot *s) {
-  iwrc rc = 0;
+/// The slot map takes the initial reference on successful registration.
+static iwrc _slot_register(struct poller_slot *s) {
   struct iwn_poller *p = s->poller;
+  s->refs = 1;
   pthread_mutex_lock(&p->mtx);
-  if (++s->refs == 1) {
-    struct poller_slot *os = _slots_map_get(p->slots, s->fd);
-    if (os) {
-      pthread_mutex_unlock(&p->mtx);
-      iwlog_error("FD: %lld is managed already, poller: %lld", (long long) s->fd, (long long) p->fd);
-      return IW_ERROR_INVALID_STATE;
-    }
-    rc = _slots_map_put(p->slots, s->fd, s);
-    if (!rc) {
-      ++p->fds_count;
+  if (_slots_map_get(p->slots, s->fd)) {
+    pthread_mutex_unlock(&p->mtx);
+    iwlog_error("FD: %lld is managed already, poller: %lld", (long long) s->fd, (long long) p->fd);
+    return IW_ERROR_INVALID_STATE;
+  }
+  iwrc rc = _slots_map_put(p->slots, s->fd, s);
+  if (!rc) {
+    ++p->fds_count;
 #if defined(IWN_WIN32)
-      s->registration = ++p->registration_seq;
+    s->registration = ++p->registration_seq;
 #endif
-    }
   }
   pthread_mutex_unlock(&p->mtx);
   return rc;
@@ -400,7 +402,10 @@ static void _poller_cleanup(struct iwn_poller *p) {
   pthread_mutex_unlock(&p->mtx);
 
   while (--i >= 0) {
-    iwn_poller_remove(p, fds[i]);
+    // A worker may have removed the slot since the snapshot.
+    if (_slot_ref_id(p, fds[i], 0)) {
+      _slot_remove_unref(p, fds[i]);
+    }
   }
 
   if (fds != buf) {
@@ -718,7 +723,7 @@ iwrc iwn_poller_add2(const struct iwn_poller_task *task, iwn_fd_t *out_fd) {
   long limit = s->timeout_limit;
 #endif
   iwn_fd_t fd = s->fd;
-  rc = _slot_ref(s);
+  rc = _slot_register(s);
   if (rc) {
 #if defined(IWN_EPOLL)
     if (task->events & IWN_POLLTIMEOUT) {
@@ -1574,23 +1579,20 @@ void iwn_poller_poll(struct iwn_poller *p) {
 
       struct poller_slot *s = _slot_ref_id(p, fd, REF_SET_LOCKED);
       if (IW_UNLIKELY(!s)) {
+        // A stale hangup must not close a descriptor already being disposed.
         pthread_mutex_unlock(&p->mtx);
-        if (abort) {
-          iwn_poller_remove(p, fd);
-        }
         continue;
       } else if (IW_UNLIKELY(!events)) {
-        bool destroy = _slot_unref(s, REF_LOCKED);
-        if (abort) {
+        if (abort || s->abort) {
           s->abort = true;
-        } else {
-          abort = s->abort;
+          pthread_mutex_unlock(&p->mtx);
+          _slot_remove_unref(p, fd);
+          continue;
         }
+        bool destroy = _slot_unref(s, REF_LOCKED);
         pthread_mutex_unlock(&p->mtx);
         if (destroy) {
           _slot_destroy(s);
-        } else if (abort) {
-          iwn_poller_remove(p, fd);
         }
         continue;
       } else if (s->flags & SLOT_PROCESSING) {
