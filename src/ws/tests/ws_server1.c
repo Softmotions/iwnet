@@ -1,16 +1,23 @@
 #include "iwtests.h"
+#include "iwn_poller.h"
+#include "iwn_wf.h"
 #include "iwn_ws_server.h"
 #include "iwn_tests_tls.h"
 
+#include <iowow/basedefs.h>
 #include <iowow/iwlog.h>
 #include <iowow/iwconv.h>
 
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <signal.h>
-#include <errno.h>
 
-#define S_SESSION_INIT    0x01U
-#define S_SESSION_DISPOSE 0x02U
+enum {
+  S_SESSION_INIT    = 0x01U,
+  S_SESSION_DISPOSE = 0x02U,
+};
 
 static uint32_t state;
 static struct iwn_poller *poller;

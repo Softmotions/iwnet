@@ -52,7 +52,7 @@ if [ -z "${PORT}" ]; then
   exit 1
 fi
 
-if echo "${SOPTS}" | grep '\-\-ssl'; then
+if echo "${SOPTS}" | grep -F -e '--ssl'; then
   PROTO="https"
 fi
 

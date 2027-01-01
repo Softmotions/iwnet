@@ -1,7 +1,13 @@
 #include "iwn_net.h"
+#include "iwn_poller.h"
+#include "iwnet.h"
 #include "iwn_socket.h"
 
+#include <iowow/basedefs.h>
 #include <iowow/iwlog.h>
+
+#include <stdint.h>
+#include <stdio.h>
 
 iwrc iwn_port_is_bound(const char *listen, int port_, uint32_t flags, bool *out) {
   if (port_ < 1 || !listen || !out) {

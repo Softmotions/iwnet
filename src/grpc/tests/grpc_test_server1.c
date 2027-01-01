@@ -23,8 +23,10 @@
 #include "iwn_tests_tls.h"
 #include "utils/iwn_socket.h"
 
+#include <iowow/basedefs.h>
 #include <iowow/iwlog.h>
 
+#include <stdint.h>
 #include <pthread.h>
 #include <errno.h>
 #include <signal.h>
@@ -35,7 +37,9 @@
 #include <time.h>
 #include <unistd.h>
 
-#define _ACC_CAP 512
+enum {
+  _ACC_CAP = 512,
+};
 
 struct _fixture {
   struct iwn_poller      *poller;

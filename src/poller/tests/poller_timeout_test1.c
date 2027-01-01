@@ -4,12 +4,11 @@
 #include "iwn_utils.h"
 #include "iwn_poller.h"
 
+#include <iowow/basedefs.h>
 #include <iowow/iwlog.h>
-#include <iowow/iwp.h>
 
 #include <stdint.h>
 #include <unistd.h>
-#include <errno.h>
 #if defined(_WIN32)
 #include "iwn_socket.h"
 #endif

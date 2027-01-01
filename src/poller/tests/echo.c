@@ -1,8 +1,6 @@
 // Echo stdin or the inherited data channel back to the process test.
-#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
-#include <unistd.h>
 #ifdef _WIN32
 #include <windows.h>
 #endif

@@ -26,6 +26,7 @@
  */
 
 #include "iwtests.h"
+#include "iwn_poller_adapter.h"
 #include "iwn_http_server.h"
 #include "iwn_poller.h"
 #include "iwn_tls.h"

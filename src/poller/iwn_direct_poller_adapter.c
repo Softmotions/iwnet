@@ -1,8 +1,14 @@
 #include "iwn_direct_poller_adapter.h"
+#include "iwn_poller.h"
+#include "iwn_poller_adapter.h"
 #include "iwn_socket.h"
 
+#include <iowow/basedefs.h>
 #include <iowow/iwlog.h>
 
+#include <stdint.h>
+#include <sys/types.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <errno.h>
 

@@ -1,7 +1,7 @@
 #pragma once
 
 #include <iowow/basedefs.h>
-#include "iwn_base64.h"
+#include "iwn_base64.h" // IWYU pragma: export
 
 #include <stdarg.h>
 

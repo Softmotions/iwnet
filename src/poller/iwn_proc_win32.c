@@ -5,7 +5,9 @@
 // input queues, so the poller event loop is not involved in process I/O.
 
 #include "iwn_proc.h"
+#include "iwn_poller.h"
 
+#include <iowow/basedefs.h>
 #include <iowow/iwlog.h>
 #include <iowow/iwp.h>
 #include <iowow/iwth.h>
@@ -15,6 +17,8 @@
 #include <iowow/iwxstr.h>
 #include <iowow/iwarr.h>
 
+#include <limits.h>
+#include <sys/types.h>
 #include <windows.h>
 #include <pthread.h>
 #include <errno.h>
@@ -23,13 +27,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <ctype.h>
 
-#define FDS_STDOUT  0
-#define FDS_STDERR  1
-#define FDS_STDIN   2
-#define FDS_DATAOUT 3
-#define FDS_DATAIN  4
+enum {
+  FDS_STDOUT  = 0,
+  FDS_STDERR  = 1,
+  FDS_STDIN   = 2,
+  FDS_DATAOUT = 3,
+  FDS_DATAIN  = 4,
+};
 
 struct proc {
   // The leading fields must match struct iwn_proc_ctx.

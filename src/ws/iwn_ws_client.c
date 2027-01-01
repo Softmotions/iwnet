@@ -1,4 +1,6 @@
 #include "iwn_ws_client.h"
+#include "iwn_poller_adapter.h"
+#include "iwn_tls.h"
 
 #include "iwn_poller.h"
 #include "iwn_socket.h"
@@ -15,11 +17,16 @@
 #include "bearssl/bearssl_hash.h"
 #include "wslay/wslay.h"
 
+#include <iowow/basedefs.h>
+#include <iowow/iwjbn.h>
+#include <iowow/iwjson.h>
 #include <iowow/iwlog.h>
 #include <iowow/iwxstr.h>
 #include <iowow/iwutils.h>
 #include <iowow/iwchars.h>
 
+#include <stdint.h>
+#include <stdio.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -28,18 +35,21 @@
 #include <string.h>
 #ifndef _WIN32
 #include <unistd.h>
-#include <fcntl.h>
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <netinet/tcp.h>
 #endif
 
-#define _STATE_HANDSHAKE_SEND 0x01U
-#define _STATE_HANDSHAKE_RECV 0x02U
+enum {
+  _STATE_HANDSHAKE_SEND = 0x01U,
+  _STATE_HANDSHAKE_RECV = 0x02U,
+};
 
-#define _FLAG_SECURE     0x01U
-#define _FLAG_NO_NETWORK 0x02U
+enum {
+  _FLAG_SECURE     = 0x01U,
+  _FLAG_NO_NETWORK = 0x02U,
+};
 
 struct iwn_ws_client {
   struct iwn_ws_client_ctx   ctx;

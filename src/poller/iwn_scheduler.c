@@ -1,7 +1,10 @@
 #include "iwn_scheduler.h"
+#include "iwn_poller.h"
 
+#include <iowow/basedefs.h>
 #include <iowow/iwlog.h>
 
+#include <stdint.h>
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>

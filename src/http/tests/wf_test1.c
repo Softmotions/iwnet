@@ -23,13 +23,22 @@
  */
 
 #include "iwtests.h"
+#include "iwn_http_server.h"
+#include "iwn_http_server_internal.h"
+#include "iwn_pairs.h"
+#include "iwn_wf.h"
 #include "iwn_wf_internal.h"
 #include "iwn_wf_sst_inmem.h"
-#include "iwn_codec.h"
 
+#include <iowow/basedefs.h>
+#include <iowow/iwpool.h>
 #include <iowow/iwlog.h>
+#ifdef _WIN32
 #include <iowow/iwp.h>
+#endif
 
+#include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -245,6 +254,7 @@ static void test_simple_matching(void) {
 
   r = _request_first_matched("/bar", IWN_WF_POST, &it);
   IW_TEST_ASSERT(!rc);
+  IW_TEST_ASSERT(!r);
   dbg_request_destroy(it.req);
 
   r = _request_first_matched("/foo", IWN_WF_GET, &it);
@@ -453,7 +463,7 @@ static void test_route_print(void) {
   iwn_wf_route_print(ctx->root, f);
   long len = ftell(f);
   IW_TEST_ASSERT_FATAL(len > 0 && len < (long) sizeof(buf));
-  rewind(f);
+  IW_TEST_ASSERT_EQUAL_FATAL(fseek(f, 0, SEEK_SET), 0);
   IW_TEST_ASSERT_EQUAL_FATAL(fread(buf, 1, (size_t) len, f), (size_t) len);
   buf[len] = '\0';
 

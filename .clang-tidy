@@ -25,3 +25,7 @@ Checks:    >
   -bugprone-signal-handler,
   -bugprone-switch-missing-default-case,
   -bugprone-suspicious-string-compare,
+
+# Include public libc and Windows SDK headers, never their private implementation files.
+CheckOptions:
+  misc-include-cleaner.IgnoreHeaders: 'bits/.*;asm-generic/socket\.h;psdk_inc/_wsadata\.h;(winnt|minwindef|minwinbase|handleapi|namedpipeapi|errhandlingapi|fileapi|synchapi|processthreadsapi|processenv)\.h'

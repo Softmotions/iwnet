@@ -1,4 +1,8 @@
 #include "iwn_ws.h"
+#include "iwn_http_server.h"
+#include "iwn_pairs.h"
+#include "iwn_poller_adapter.h"
+#include "iwn_wf.h"
 #include "iwn_ws_server.h"
 #include "iwn_http_server_internal.h"
 #include "iwn_socket.h"
@@ -7,9 +11,15 @@
 #include "wslay/wslay.h"
 #include "bearssl/bearssl_hash.h"
 
+#include <iowow/basedefs.h>
+#include <iowow/iwjbn.h>
+#include <iowow/iwjson.h>
 #include <iowow/iwlog.h>
 #include <iowow/iwxstr.h>
 
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -18,8 +28,6 @@
 #include <assert.h>
 #ifndef _WIN32
 #include <sys/types.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
 #include <netinet/tcp.h>
 #endif
 
@@ -463,7 +471,7 @@ bool iwn_ws_server_printf_va(struct iwn_ws_sess *sess, const char *fmt, va_list 
 
   int size = vsnprintf(wp, sizeof(buf), fmt, va);
   if (size < 0) {
-    return IW_ERROR_FAIL;
+    goto finish;
   }
   if (size >= sizeof(buf)) {
     RCA(wp = malloc(size + 1), finish);

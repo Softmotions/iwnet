@@ -14,12 +14,15 @@
  */
 
 #include "iwtests.h"
+#include "iwn_pairs.h"
 #include "iwn_grpc_client.h"
 #include "iwn_poller.h"
 #include "utils/iwn_socket.h"
 
+#include <iowow/basedefs.h>
 #include <iowow/iwlog.h>
 
+#include <stdio.h>
 #include <pthread.h>
 #include <errno.h>
 #include <signal.h>
@@ -30,15 +33,17 @@
 #include <time.h>
 #if !defined(_WIN32)
 #include <sys/socket.h>
-#include <sys/time.h>
+#include <sys/time.h> // IWYU pragma: keep
 #include <sys/un.h>
 #include <unistd.h>
 #endif
 
-#define UPLOAD_SIZE        (256 * 1024)
-#define WINDOW_INCREMENT   (1024 * 1024)
-#define WINDOW_DELAY_MS    300
-#define REQUEST_TIMEOUT_MS 10000
+enum {
+  UPLOAD_SIZE        = (256 * 1024),
+  WINDOW_INCREMENT   = (1024 * 1024),
+  WINDOW_DELAY_MS    = 300,
+  REQUEST_TIMEOUT_MS = 10000,
+};
 
 struct _mock {
   iwn_fd_t listen_fd;

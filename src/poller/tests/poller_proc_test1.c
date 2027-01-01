@@ -1,18 +1,21 @@
 // Send data through a managed child's pipes and verify the bytes and exit
 // status after the readers have drained. Windows also passes handles via argv.
 #include "iwtests.h"
+#include "iwn_poller.h"
 #include "iwn_proc.h"
 
+#include <iowow/basedefs.h>
 #include <iowow/iwlog.h>
 #include <iowow/iwxstr.h>
 
 #if !defined(_WIN32)
-#include <sys/wait.h>
+#include <stdlib.h>
+#include <sys/types.h>
+#include <sys/wait.h> // IWYU pragma: keep
 #endif
 #include <signal.h>
 #include <pthread.h>
 #include <string.h>
-#include <unistd.h>
 
 static struct iwn_poller *poller;
 static pthread_t poller_thr;

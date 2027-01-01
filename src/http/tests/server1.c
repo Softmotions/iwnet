@@ -1,23 +1,28 @@
 // The HTTP tests compare echoed payloads byte for byte. For HTTP/2, reuse
 // the source immediately after response_end() to exercise deferred writes.
 #include "iwtests.h"
+#include "iwn_pairs.h"
+#include "iwn_poller.h"
 #include "iwn_http_server.h"
 #include "iwn_tests_tls.h"
 
+#include <iowow/basedefs.h>
 #include <iowow/iwlog.h>
 #include <iowow/iwxstr.h>
 #include <iowow/iwconv.h>
 
-#include <pthread.h>
+#include <stdint.h>
+#include <stdlib.h>
 #include <signal.h>
 #include <string.h>
 #include <limits.h>
-#include <errno.h>
 
 static struct iwn_poller *poller;
 
-#define STATE_SERVER_DISPOSED  0x01U
-#define STATE_CLOSED_ON_SIGNAL 0x02U
+enum {
+  STATE_SERVER_DISPOSED  = 0x01U,
+  STATE_CLOSED_ON_SIGNAL = 0x02U,
+};
 
 static uint32_t state;
 

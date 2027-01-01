@@ -1,6 +1,6 @@
 #pragma once
 
-#include "iwn_wf.h"
+#include "iwn_wf.h" // IWYU pragma: export
 
 #include <iowow/iwlog.h>
 #include <iowow/iwxstr.h>
@@ -11,7 +11,6 @@
 #include <string.h>
 #include <ctype.h>
 #include <stdarg.h>
-#include <errno.h>
 
 IW_EXTERN_C_START;
 

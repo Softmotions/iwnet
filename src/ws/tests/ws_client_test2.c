@@ -3,14 +3,17 @@
 #include "ws/iwn_ws_client.h"
 #include "iwn_tests_tls.h"
 
+#include <iowow/basedefs.h>
 #include <iowow/iwlog.h>
 
+#include <stdint.h>
+#include <stdio.h>
+#include <sys/types.h>
 #include <stdlib.h>
 #include <string.h>
-#include <pthread.h>
 #include <signal.h>
 #if !defined(_WIN32)
-#include <sys/wait.h>
+#include <sys/wait.h> // IWYU pragma: keep
 #endif
 
 static struct iwn_poller *poller;

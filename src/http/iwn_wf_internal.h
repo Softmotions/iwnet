@@ -1,7 +1,7 @@
 #pragma once
 
 #include "iwn_wf.h"
-#include "iwn_http_server_internal.h"
+#include "iwn_http_server_internal.h" // IWYU pragma: export
 
 #include <iowow/iwre.h>
 #include <iowow/iwpool.h>

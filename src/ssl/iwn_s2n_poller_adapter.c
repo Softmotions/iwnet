@@ -1,10 +1,17 @@
 #include "iwnet.h"
+#include "iwn_poller.h"
+#include "iwn_poller_adapter.h"
+#include "iwn_tls.h"
+#include "iwn_tls_poller_adapter.h"
 #include "iwn_s2n_poller_adapter.h"
 #include "iwn_tls_config.h"
 #include "iwn_socket.h"
 
+#include <stdint.h>
+#include <sys/types.h>
 #include <s2n.h>
 
+#include <iowow/basedefs.h>
 #include <iowow/iwlog.h>
 #include <iowow/iwpool.h>
 
@@ -622,6 +629,7 @@ iwrc iwn_s2n_server_poller_adapter_borrow(
     return IW_ERROR_INVALID_ARGS;
   }
   RCC(rc, finish, _server_adapter_create(spec, &a));
+  RCB(finish, a);
   RCC(rc, finish, _server_adapter_start(a, spec, config->config));
 
 finish:
@@ -653,8 +661,10 @@ iwrc iwn_s2n_server_poller_adapter(const struct iwn_tls_server_poller_adapter_sp
     .private_key_in_buffer = spec->private_key_in_buffer,
     .private_key_len = spec->private_key_len,
   }, &config));
+  RCB(finish, config);
 
   RCC(rc, finish, _server_adapter_create(spec, &a));
+  RCB(finish, a);
   a->owned_server_config = config;
   config = 0;
   RCC(rc, finish, _server_adapter_start(a, spec, a->owned_server_config->config));
@@ -847,6 +857,7 @@ iwrc iwn_s2n_client_poller_adapter_borrow(
     return IW_ERROR_INVALID_ARGS;
   }
   RCC(rc, finish, _client_adapter_create(spec, &a));
+  RCB(finish, a);
   RCC(rc, finish, _client_adapter_start(a, spec, config->config));
 
 finish:
@@ -872,8 +883,10 @@ iwrc iwn_s2n_client_poller_adapter(const struct iwn_tls_client_poller_adapter_sp
     .verify_peer = spec->verify_peer,
     .verify_host = spec->verify_host,
   }, &config));
+  RCB(finish, config);
 
   RCC(rc, finish, _client_adapter_create(spec, &a));
+  RCB(finish, a);
   a->owned_client_config = config;
   config = 0;
   RCC(rc, finish, _client_adapter_start(a, spec, a->owned_client_config->config));

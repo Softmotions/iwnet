@@ -43,9 +43,12 @@ if [ -z "$LIBCRYPTO" ]; then
   exit 1
 fi
 
-# MinGW as rejects the unconditional ELF stack flag in s2n-tls 1.7.13.
+# s2n-tls 1.7.13 uses an ELF stack flag and two Unix-only translation units.
 CM="$SRC/CMakeLists.txt"
-sed -i.bak 's/-Wa,--noexecstack//g' "$CM"
+sed -i.bak -e 's/-Wa,--noexecstack//g' \
+  -e '/^list(FILTER S2N_SRC EXCLUDE REGEX .*s2n_ktls_io/d' \
+  -e '/^add_library(\${PROJECT_NAME} .*\${S2N_SRC})/i\
+list(FILTER S2N_SRC EXCLUDE REGEX "/(s2n_ktls_io|s2n_socket)[.]c$")' "$CM"
 rm -f "$CM.bak"
 
 mkdir -p "$BUILD"

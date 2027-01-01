@@ -15,9 +15,9 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#include <winsock2.h>
+#include <winsock2.h> // IWYU pragma: export
 #include <ws2tcpip.h>
-#include <windows.h>
+#include <windows.h> // IWYU pragma: export
 #include <mstcpip.h>
 #include <limits.h>
 
@@ -221,10 +221,10 @@ static inline int iwn_socket_set_cloexec(iwn_fd_t fd) {
 #else // POSIX
 
 #include <sys/types.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <netdb.h>
+#include <sys/socket.h> // IWYU pragma: export
+#include <netinet/in.h> // IWYU pragma: export
+#include <arpa/inet.h>  // IWYU pragma: export
+#include <netdb.h>      // IWYU pragma: export
 #include <unistd.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -321,6 +321,16 @@ static inline int iwn_socket_set_cloexec(iwn_fd_t fd) {
 }
 
 #endif
+
+/// Read from a nonblocking poller socket, including while holding its state lock.
+static inline ssize_t iwn_socket_recv_nonblock(iwn_fd_t fd, void *buf, size_t len) {
+#if !defined(_WIN32) && defined(MSG_DONTWAIT)
+  // Clang's checker does not inspect MSG_DONTWAIT.
+  return recv(fd, buf, len, MSG_DONTWAIT); // NOLINT(clang-analyzer-unix.BlockInCriticalSection)
+#else
+  return iwn_socket_recv(fd, buf, len, 0);
+#endif
+}
 
 /// Keep resolver order on Unix. On Windows try IPv4 first, then the remaining addresses.
 static inline struct addrinfo* iwn_socket_addr_next(struct addrinfo *first, struct addrinfo *prev) {

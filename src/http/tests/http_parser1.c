@@ -33,30 +33,34 @@
  */
 
 #include "iwtests.h"
+#include "iwn_pairs.h"
+#include "iwn_poller.h"
 #include "iwn_http_server.h"
 #include "iwn_wf.h"
 
+#include <iowow/basedefs.h>
 #include <iowow/iwlog.h>
 #include <iowow/iwxstr.h>
 
 #include "iwn_socket.h"
 
 #include <errno.h>
-#include <pthread.h>
+#include <pthread.h> // IWYU pragma: keep
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #ifndef _WIN32
-#include <sys/time.h>
-#include <unistd.h>
+#include <sys/time.h> // IWYU pragma: keep
 #endif
 
-#define TEST_PORT    9294
-#define TEST_HOST    "127.0.0.1"
-#define RECV_TIMEOUT 5 /* seconds */
-#define MARKER       "MARKER-Q1W2E3R4T5Y6"
+enum {
+  TEST_PORT    = 9294,
+  RECV_TIMEOUT = 5, /* seconds */
+};
+#define TEST_HOST "127.0.0.1"
+#define MARKER    "MARKER-Q1W2E3R4T5Y6"
 
 static struct iwn_poller *poller;
 

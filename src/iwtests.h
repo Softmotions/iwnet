@@ -706,6 +706,19 @@ static void iw_test_print_header(
   fputc('\n', iw_test_out);
 }
 
+/// Keep the suite's unwind point separate from the runner's option storage.
+static int iw_test_exec_init(int (*init)(void)) {
+  int rc;
+  if (setjmp(iw_test_state.jmp) == 0) {
+    iw_test_state.armed = true;
+    rc = init();
+  } else {
+    rc = -1;
+  }
+  iw_test_state.armed = false;
+  return rc;
+}
+
 static int iw_test_run(int argc, char *argv[], const struct iw_test_suite *suite) {
   const char *patterns[IW_TEST_MAX_PATTERNS];
   char *filter_buf = 0;
@@ -897,19 +910,12 @@ static int iw_test_run(int argc, char *argv[], const struct iw_test_suite *suite
 
   /* Suite initialization. */
   if (suite->init) {
-    int rc = 0;
     iw_test_state.dumped = 0;
     atomic_store(&iw_test_state.assertions, 0);
     atomic_store(&iw_test_state.failures, 0);
     iw_test_case_thread = true;
     iw_test_redir_push(&redir);
-    if (setjmp(iw_test_state.jmp) == 0) {
-      iw_test_state.armed = true;
-      rc = suite->init();
-    } else {
-      rc = -1;
-    }
-    iw_test_state.armed = false;
+    int rc = iw_test_exec_init(suite->init);
     iw_test_redir_pop(&redir);
     iw_test_case_thread = false;
     if (rc) {

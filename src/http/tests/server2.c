@@ -1,17 +1,26 @@
 #include "iwtests.h"
+#include "iwn_http_server.h"
+#include "iwn_pairs.h"
+#include "iwn_poller.h"
 #include "iwn_wf.h"
 #include "iwn_wf_files.h"
 #include "iwn_tests_tls.h"
 
+#include <iowow/basedefs.h>
 #include <iowow/iwlog.h>
 #include <iowow/iwconv.h>
 #include <iowow/iwjbl.h>
 
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <signal.h>
-#include <errno.h>
 
-#define S_ROOT_DISPOSED 0x01U
+enum {
+  S_ROOT_DISPOSED = 0x01U,
+};
 static int _handle_get_empty_cnt;
 static int _handle_root_cnt;
 
@@ -93,6 +102,9 @@ static int _handle_get_query(struct iwn_wf_req *req, void *user_data) {
   IW_TEST_ASSERT(foo.len && foo.buf);
   struct iwn_val baz = iwn_pair_find_val(&req->query_params, "baz", -1);
   IW_TEST_ASSERT(baz.len && baz.buf);
+  if (!foo.buf || !baz.buf) {
+    return 500;
+  }
   IW_TEST_ASSERT(strcmp(baz.buf, "a@z") == 0);
   IW_TEST_ASSERT(strcmp(foo.buf, "bar") == 0);
   bool ret = iwn_http_response_printf(req->http, 200, "text/plain;", "foo=%s&baz=%s", foo.buf, baz.buf);
@@ -109,6 +121,9 @@ static int _handle_post_urlencoded(struct iwn_wf_req *req, void *user_data) {
   IW_TEST_ASSERT(foo.len && foo.buf);
   struct iwn_val baz = iwn_pair_find_val(&req->form_params, "baz", -1);
   IW_TEST_ASSERT(baz.len && baz.buf);
+  if (!foo.buf || !baz.buf) {
+    return 500;
+  }
   IW_TEST_ASSERT(strcmp(baz.buf, "a@z") == 0);
   IW_TEST_ASSERT(strcmp(foo.buf, "bar") == 0);
   bool ret = iwn_http_response_printf(req->http, 200, "text/plain;", "foo=%s&baz=%s", foo.buf, baz.buf);
@@ -126,7 +141,7 @@ static int _handle_post_urlencoded_raw(struct iwn_wf_req *req, void *user_data) 
   }
   struct iwn_val key = iwn_pair_find_val(&req->form_params, "@books/[age ", -1);
   IW_TEST_ASSERT(key.len && key.buf);
-  if (key.len) {
+  if (key.len && key.buf) {
     IW_TEST_ASSERT(strcmp(key.buf, " 31]") == 0);
   }
   bool ret = iwn_http_response_printf(req->http, 200, "text/plain", "%.*s", (int) req->body_len, req->body);

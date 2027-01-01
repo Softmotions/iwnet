@@ -1,24 +1,31 @@
 #include "iwn_wf_files.h"
+#include "iwn_http_server.h"
+#include "iwn_pairs.h"
+#include "iwn_wf.h"
 #include "iwn_mimetypes.h"
 #include "iwn_random.h"
 
+#include <iowow/basedefs.h>
 #include <iowow/iwp.h>
 #include <iowow/iwlog.h>
 #include <iowow/iwxstr.h>
 #include <iowow/iwutils.h>
 
+#include <stdint.h>
+#include <sys/types.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <errno.h>
 #include <inttypes.h>
 #include <sys/stat.h>
 
 
-#define BOUNDARY_MAX 32
-#define CTYPE_MAX    128
-#define ETAG_MAX     64
-#define BUF_MAX      4096
+enum {
+  BOUNDARY_MAX = 32,
+  CTYPE_MAX    = 128,
+  ETAG_MAX     = 64,
+  BUF_MAX      = 4096,
+};
 
 struct range {
   int64_t       start;

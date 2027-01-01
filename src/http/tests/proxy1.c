@@ -1,11 +1,17 @@
 #include "iwtests.h"
+#include "iwn_http_server.h"
+#include "iwn_pairs.h"
+#include "iwn_poller.h"
 #include "iwn_wf.h"
 #include "iwn_proc.h"
 
+#include <iowow/basedefs.h>
 #include <iowow/iwlog.h>
 
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/types.h>
 #include <signal.h>
-#include <errno.h>
 #include <string.h>
 #include <unistd.h>
 

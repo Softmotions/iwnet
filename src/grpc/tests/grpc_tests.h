@@ -192,19 +192,15 @@ static void _req_on_outgoing_messages_queue_drained(struct iwn_grpc_req_ctx *rct
 }
 
 struct _req_test_ctx* _req_test_ctx_create(void) {
-  iwrc rc = 0;
   struct iwpool *pool = iwpool_create_empty();
-  RCB(finish, pool);
-  struct _req_test_ctx *rctx = iwpool_calloc(sizeof(*rctx), pool);
-  RCB(finish, rctx);
-  rctx->pool = pool;
-finish:
-  IW_TEST_ASSERT(rc == 0);
-  if (rc) {
-    return 0;
+  struct _req_test_ctx *rctx = pool ? iwpool_calloc(sizeof(*rctx), pool) : 0;
+  IW_TEST_ASSERT(rctx);
+  if (rctx) {
+    rctx->pool = pool;
   } else {
-    return rctx;
+    iwpool_destroy(pool);
   }
+  return rctx;
 }
 
 static void _signals_setup(void) {

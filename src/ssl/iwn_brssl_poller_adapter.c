@@ -1,12 +1,22 @@
 #include "iwnet.h"
+#include "bearssl/bearssl_ssl.h"
+#include "bearssl/bearssl_x509.h"
+#include "iwn_poller.h"
+#include "iwn_poller_adapter.h"
+#include "iwn_tls.h"
+#include "iwn_tls_poller_adapter.h"
 #include "iwn_brssl_poller_adapter.h"
 #include "iwn_tls_config.h"
 #include "iwn_socket.h"
 
 #include "bearssl/brssl.h"
+#include <iowow/basedefs.h>
 #include <iowow/iwlog.h>
 #include <iowow/iwpool.h>
 
+#include <stdint.h>
+#include <string.h>
+#include <sys/types.h>
 #include <stdlib.h>
 #include <errno.h>
 #include <pthread.h>
@@ -76,7 +86,7 @@ static ssize_t _pa_read(struct iwn_poller_adapter *pa, uint8_t *data, size_t len
       blen = tor;
     }
     memcpy(data, buf, blen);
-    buf += blen;
+    data += blen;
     tor -= blen;
     br_ssl_engine_recvapp_ack(cc, blen);
   }
@@ -145,7 +155,7 @@ static int _write_fd(struct pa *a, const unsigned char *buf, size_t len) {
 
 static int _read_fd(struct pa *a, unsigned char *buf, size_t len) {
   while (1) {
-    ssize_t rlen = iwn_socket_recv(a->b.fd, buf, len, 0);
+    ssize_t rlen = iwn_socket_recv_nonblock(a->b.fd, buf, len);
     if (rlen < 0 && errno == EINTR) {
       continue;
     }
@@ -686,8 +696,10 @@ iwrc iwn_brssl_server_poller_adapter(const struct iwn_brssl_server_poller_adapte
     .private_key_in_buffer = spec->private_key_in_buffer,
     .private_key_len = spec->private_key_len,
   }, &config));
+  RCB(finish, config);
 
   RCC(rc, finish, _server_adapter_create(&gspec, &a));
+  RCB(finish, a);
   a->owned_server_config = config;
   config = 0;
   rc = _server_adapter_start(a, &gspec, a->owned_server_config->certs, a->owned_server_config->certs_num,
@@ -715,6 +727,7 @@ iwrc iwn_brssl_server_poller_adapter_borrow(
     return IW_ERROR_INVALID_ARGS;
   }
   RCC(rc, finish, _server_adapter_create(spec, &a));
+  RCB(finish, a);
   rc = _server_adapter_start(a, spec, config->certs, config->certs_num,
                              config->pk, config->alpn_protocol_names,
                              (size_t) config->alpn_protocol_names_len);
@@ -889,6 +902,7 @@ iwrc iwn_brssl_client_poller_adapter_borrow(
     return IW_ERROR_INVALID_ARGS;
   }
   RCC(rc, finish, _client_adapter_create(spec, &a));
+  RCB(finish, a);
   rc = _client_adapter_start(a, spec, config->anchors.buf, config->anchors.ptr,
                              config->alpn_protocol_names,
                              (size_t) config->alpn_protocol_names_len);
@@ -943,8 +957,10 @@ iwrc iwn_brssl_client_poller_adapter(const struct iwn_brssl_client_poller_adapte
     .verify_peer = spec->verify_peer,
     .verify_host = spec->verify_host,
   }, &config));
+  RCB(finish, config);
 
   RCC(rc, finish, _client_adapter_create(&gspec, &a));
+  RCB(finish, a);
   a->owned_client_config = config;
   config = 0;
   rc = _client_adapter_start(a, &gspec, a->owned_client_config->anchors.buf,

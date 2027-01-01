@@ -1,10 +1,14 @@
 #include "iwn_grpc_client.h"
+#include "iwn_poller.h"
+#include "iwn_poller_adapter.h"
+#include "iwn_tls.h"
 #include "iwn_url.h"
 #include "iwn_pairs.h"
 #include "ssl/iwn_tls_poller_adapter.h"
 #include "ssl/iwn_tls_config.h"
 #include "poller/iwn_direct_poller_adapter.h"
 
+#include <iowow/basedefs.h>
 #include <iowow/iwrefs.h>
 #include <iowow/iwlog.h>
 #include <iowow/iwpool.h>
@@ -14,6 +18,10 @@
 #include <iowow/iwhmap.h>
 #include <iowow/iwconv.h>
 
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <sys/types.h>
 #include <hive.h>
 #include "utils/iwn_socket.h"
 #include <errno.h>
@@ -22,15 +30,16 @@
 #if !defined(_WIN32)
 #include <netinet/tcp.h>
 #include <sys/un.h>
-#include <unistd.h>
 #endif
 
 #ifdef IW_BLOCKS
 #include <Block.h>
 #endif
 
-#define _FLAG_SECURE     0x100U
-#define _FLAG_NO_NETWORK 0x200U
+enum {
+  _FLAG_SECURE     = 0x100U,
+  _FLAG_NO_NETWORK = 0x200U,
+};
 
 enum _rx_state {
   _RX_HEADER,

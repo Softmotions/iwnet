@@ -1,6 +1,14 @@
 // Verify the unary reply and check the Linux SYN retry limit on the live client socket.
 #include "grpc_tests.h"
+#include <iowow/basedefs.h>
+#include <iowow/iwconv.h>
+#include <iowow/iwlog.h>
+#include "iwn_grpc_client.h"
+#include "iwn_pairs.h"
+#include "iwn_poller.h"
+#include "iwtests.h"
 
+#include <string.h>
 #ifdef __linux__
 #include <netinet/tcp.h>
 #include "utils/iwn_socket.h"

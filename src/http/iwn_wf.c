@@ -1,18 +1,30 @@
 #include "iwn_wf.h"
+#include "iwn_http_server.h"
+#include "iwn_http_server_internal.h"
+#include "iwn_pairs.h"
+#include "iwn_poller.h"
 #include "iwn_wf_internal.h"
 #include "iwn_wf_sst_inmem.h"
 #include "iwn_codec.h"
 #include "iwn_random.h"
 
+#include <iowow/basedefs.h>
+#include <iowow/iwhmap.h>
+#include <iowow/iwlog.h>
+#include <iowow/iwpool.h>
 #include <iowow/iowow.h>
 #include <iowow/iwp.h>
 #include <iowow/iwxstr.h>
 #include <iowow/iwre.h>
 
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <assert.h>
 #include <stdlib.h>
 #include <errno.h>
 #include <string.h>
+#include <strings.h>
 #include <pthread.h>
 #include <unistd.h>
 #ifndef _WIN32

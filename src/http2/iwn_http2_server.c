@@ -12,11 +12,18 @@
  */
 
 #include "iwn_http2_server.h"
+#include "iwn_http_server.h"
+#include "iwn_pairs.h"
+#include "iwn_poller_adapter.h"
 #include "iwn_http_server_internal.h"
 #include "iwn_poller.h"
 
+#include <stdint.h>
+#include <stdio.h>
+#include <sys/types.h>
 #include <hive.h>
 
+#include <iowow/basedefs.h>
 #include <iowow/iwarr.h>
 #include <iowow/iwhmap.h>
 #include <iowow/iwlog.h>
@@ -31,20 +38,26 @@
 #include <string.h>
 #include <strings.h>
 
-#define H2_MAX_CHUNK_ITER  64
-#define H2_MAX_SEND_ROUNDS 512U
+enum {
+  H2_MAX_CHUNK_ITER  = 64,
+  H2_MAX_SEND_ROUNDS = 512U,
+};
 
 // Request flags
-#define H2_REQ_STREAMED        0x01U ///< Request body delivered by chunks.
-#define H2_REQ_HAS_CONTENT_LEN 0x02U ///< Request has content-length header.
-#define H2_REQ_CHUNKED_RESP    0x04U ///< Chunked (streamed by chunks) response.
-#define H2_REQ_STREAM_RESP     0x08U ///< Streamed response.
-#define H2_REQ_BAD             0x10U ///< Malformed request.
+enum {
+  H2_REQ_STREAMED        = 0x01U, ///< Request body delivered by chunks.
+  H2_REQ_HAS_CONTENT_LEN = 0x02U, ///< Request has content-length header.
+  H2_REQ_CHUNKED_RESP    = 0x04U, ///< Chunked (streamed by chunks) response.
+  H2_REQ_STREAM_RESP     = 0x08U, ///< Streamed response.
+  H2_REQ_BAD             = 0x10U, ///< Malformed request.
+};
 
 // Pending event types
-#define H2_EV_START 1 ///< Request headers are complete.
-#define H2_EV_DATA  2 ///< New request body data available.
-#define H2_EV_END   3 ///< Remote side of the stream is closed.
+enum {
+  H2_EV_START = 1, ///< Request headers are complete.
+  H2_EV_DATA  = 2, ///< New request body data available.
+  H2_EV_END   = 3, ///< Remote side of the stream is closed.
+};
 
 struct h2_conn;
 
@@ -684,7 +697,7 @@ static void _resp_stream_write(
   if (buf_len < 0) {
     buf_len = buf ? (ssize_t) strlen(buf) : 0;
   }
-  if (req->conn && !_conn_is_owner(req->conn)) {
+  if (!_conn_is_owner(req->conn)) {
     // Called from another thread: queue the operation for the connection
     // thread, which owns the libhive session and the request state.
     rc = _conn_defer(req->conn, req, buf, (size_t) buf_len, chunk_cb, chunk_cb == 0, false);
@@ -744,7 +757,7 @@ static iwrc _resp_chunk_write(
   if (body_len < 0) {
     body_len = body ? (ssize_t) strlen(body) : 0;
   }
-  if (req->conn && !_conn_is_owner(req->conn)) {
+  if (!_conn_is_owner(req->conn)) {
     if (chunk_cb && again) {
       *again = true;
     }
@@ -772,7 +785,7 @@ finish:
 static iwrc _resp_chunk_end(struct iwn_http_req *request) {
   iwrc rc = 0;
   struct h2_req *req = (void*) request;
-  if (req->conn && !_conn_is_owner(req->conn)) {
+  if (!_conn_is_owner(req->conn)) {
     return _conn_defer(req->conn, req, 0, 0, 0, true, false);
   }
   req->flags &= ~H2_REQ_CHUNKED_RESP;

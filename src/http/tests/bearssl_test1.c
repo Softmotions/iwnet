@@ -1,6 +1,10 @@
 // Exercise BearSSL's class callbacks through their declared types and put
 // wire integers at odd offsets. UBSan checks both call types and alignment.
 #include "iwtests.h"
+#include <stddef.h>
+#include <stdint.h>
+#include "bearssl/bearssl_hash.h"
+#include "bearssl/bearssl_ssl.h"
 #include "bearssl/inner.h"
 
 static void test_unaligned_io(void) {

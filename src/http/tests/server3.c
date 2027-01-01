@@ -9,16 +9,18 @@
  */
 
 #include "iwn_http_server.h"
+#include "iwn_poller.h"
 #include "iwn_tests_tls.h"
 
+#include <iowow/basedefs.h>
 #include <iowow/iwlog.h>
 #include <iowow/iwconv.h>
 
+#include <stdlib.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
-#include <unistd.h>
 
 static struct iwn_poller *poller;
 static iwn_fd_t server_fd = -1;

@@ -4,11 +4,14 @@
 #include "iwn_proc.h"
 #include "iwn_ws_client.h"
 
+#include <iowow/basedefs.h>
 #include <iowow/iwlog.h>
 
+#include <stdint.h>
+#include <stdio.h>
+#include <sys/types.h>
 #include <stdlib.h>
 #include <string.h>
-#include <pthread.h>
 #include <signal.h>
 
 static struct iwn_poller *poller;

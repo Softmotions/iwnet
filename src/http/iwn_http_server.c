@@ -3,6 +3,10 @@
  */
 
 #include "iwn_http_server_internal.h"
+#include "iwn_http_server.h"
+#include "iwn_pairs.h"
+#include "iwn_poller.h"
+#include "iwn_tls.h"
 #include "iwn_poller_adapter.h"
 #include "iwn_socket.h"
 #include "iwn_url.h"
@@ -15,12 +19,19 @@
 #include "http2/iwn_http2_server.h"
 #endif
 
+#include <iowow/basedefs.h>
+#include <iowow/iwjbl.h>
+#include <iowow/iwjbn.h>
+#include <iowow/iwjson.h>
 #include <iowow/iwarr.h>
 #include <iowow/iwlog.h>
 #include <iowow/iwutils.h>
 #include <iowow/iwpool.h>
 #include <iowow/iwxstr.h>
 
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <assert.h>
 #include <stdatomic.h>
 #include <ctype.h>
@@ -30,6 +41,7 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #ifndef _WIN32
 #include <arpa/inet.h>
@@ -172,34 +184,44 @@ struct client {
 };
 
 // stream flags
-#define HS_SF_CONSUMED 0x01U
+enum {
+  HS_SF_CONSUMED = 0x01U,
+};
 
 // http session states
-#define HTTP_SESSION_INIT  0
-#define HTTP_SESSION_READ  1
-#define HTTP_SESSION_WRITE 2
-#define HTTP_SESSION_NOP   3
+enum {
+  HTTP_SESSION_INIT  = 0,
+  HTTP_SESSION_READ  = 1,
+  HTTP_SESSION_WRITE = 2,
+  HTTP_SESSION_NOP   = 3,
+};
 
 // http session flags
-#define HTTP_KEEP_ALIVE       0x01U
-#define HTTP_STREAMED         0x02U
-#define HTTP_END_SESSION      0x04U
-#define HTTP_AUTOMATIC        0x08U
-#define HTTP_CHUNKED_RESPONSE 0x10U
-#define HTTP_STREAM_RESPONSE  0x20U
-#define HTTP_UPGRADE          0x40U
-#define HTTP_HAS_CONTENT_LEN  0x80U
-#define HTTP_REQ_COMPLETE     0x0100U  ///< The current request (including its body) is fully parsed
-#define HTTP_RESPONSE_QUEUED  0x0200U  ///< A response for the current request has been queued
+enum {
+  HTTP_KEEP_ALIVE       = 0x01U,
+  HTTP_STREAMED         = 0x02U,
+  HTTP_END_SESSION      = 0x04U,
+  HTTP_AUTOMATIC        = 0x08U,
+  HTTP_CHUNKED_RESPONSE = 0x10U,
+  HTTP_STREAM_RESPONSE  = 0x20U,
+  HTTP_UPGRADE          = 0x40U,
+  HTTP_HAS_CONTENT_LEN  = 0x80U,
+  HTTP_REQ_COMPLETE     = 0x0100U, ///< The current request (including its body) is fully parsed
+  HTTP_RESPONSE_QUEUED  = 0x0200U, ///< A response for the current request has been queued
+};
 
 // http version indicators
-#define HTTP_1_0 0
-#define HTTP_1_1 1
+enum {
+  HTTP_1_0 = 0,
+  HTTP_1_1 = 1,
+};
 
-#define HS_META_NON_ZERO     0
-#define HS_META_END_CHK_SIZE 1
-#define HS_META_END_CHUNK    2
-#define HS_META_NEXT         0
+enum {
+  HS_META_NON_ZERO     = 0,
+  HS_META_END_CHK_SIZE = 1,
+  HS_META_END_CHUNK    = 2,
+  HS_META_NEXT         = 0,
+};
 
 // uncrustify:off
 enum token_e {
@@ -1150,7 +1172,7 @@ static iwrc _proxy_from_endpoint_read_lk(struct client *client) {
   iwrc rc = 0;
   while (!rc) {
     char buf[1024];
-    ssize_t rci = iwn_socket_recv(client->proxy.fd, buf, sizeof(buf), 0);
+    ssize_t rci = iwn_socket_recv_nonblock(client->proxy.fd, buf, sizeof(buf));
     if (rci == -1) {
       if (errno == EINTR) {
         continue;
@@ -1382,7 +1404,7 @@ static iwrc _proxy_from_client_read_lk(struct client *client) {
   iwrc rc = 0;
   while (!rc) {
     char buf[1024];
-    ssize_t rci = iwn_socket_recv(client->fd, buf, sizeof(buf), 0);
+    ssize_t rci = iwn_socket_recv_nonblock(client->fd, buf, sizeof(buf));
     if (rci == -1) {
       if (errno == EINTR) {
         continue;

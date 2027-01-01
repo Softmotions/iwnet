@@ -130,8 +130,8 @@ static int hex2bin(
  *
  * Original code by Thomas Pornin.
  */
-#define EQ(x, y) \
-        ((((0U - ((unsigned int) (x) ^ (unsigned int) (y))) >> 8) & 0xFF) ^ 0xFF)
+#define NE(x, y) (((0U - ((unsigned int) (x) ^ (unsigned int) (y))) >> 8) & 0xFF)
+#define EQ(x, y) (NE(x, y) ^ 0xFF)
 #define GT(x, y) ((((unsigned int) (y) - (unsigned int) (x)) >> 8) & 0xFF)
 #define GE(x, y) (GT(y, x) ^ 0xFF)
 #define LT(x, y) GT(y, x)
@@ -151,7 +151,7 @@ static unsigned int b64_char_to_byte(int c) {
       | (GE(c, '0') & LE(c, '9') & (c - ('0' - 52))) | (EQ(c, '+') & 62)
       | (EQ(c, '/') & 63);
 
-  return x | (EQ(x, 0) & (EQ(c, 'A') ^ 0xFF));
+  return x | (EQ(x, 0) & NE(c, 'A'));
 }
 
 static int b64_byte_to_urlsafe_char(unsigned int x) {
@@ -168,11 +168,13 @@ static unsigned int b64_urlsafe_char_to_byte(int c) {
       | (GE(c, '0') & LE(c, '9') & (c - ('0' - 52))) | (EQ(c, '-') & 62)
       | (EQ(c, '_') & 63);
 
-  return x | (EQ(x, 0) & (EQ(c, 'A') ^ 0xFF));
+  return x | (EQ(x, 0) & NE(c, 'A'));
 }
 
-#define VARIANT_NO_PADDING_MASK 0x2U
-#define VARIANT_URLSAFE_MASK    0x4U
+enum {
+  VARIANT_NO_PADDING_MASK = 0x2U,
+  VARIANT_URLSAFE_MASK    = 0x4U,
+};
 
 static int base64_check_variant(const int variant) {
   if ((((unsigned int) variant) & ~0x6U) != 0x1U) {
@@ -250,7 +252,7 @@ static int _base642bin_skip_padding(
       errno = ERANGE;
       return -1;
     }
-    c = b64[*b64_pos_p];
+    c = (unsigned char) b64[*b64_pos_p];
     if (c == '=') {
       padding_len--;
     } else if ((ignore == 0) || (strchr(ignore, c) == 0)) {
