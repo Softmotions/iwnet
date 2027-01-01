@@ -2,7 +2,7 @@
 
 Pure `C` asynchronous HTTP framework providing websockets client/server, SSL, reverse proxy and routing.
 
-Works on Linux, macOS, FreeBSD and Windows (MinGW-w64)
+Works on Linux, macOS, FreeBSD and Windows (MinGW-w64). Emscripten targets browsers and Node.js.
 
 * [Fast asynchronous HTTP server](./src/http) ([iwn_http_server.h](./src/http/iwn_http_server.h))
 * [Web framework based on HTTP server](./src/http) ([iwn_wf.h](./src/http/iwn_wf.h))   
@@ -26,7 +26,8 @@ IWN_ENABLE_GRPC=1 IWN_ENABLE_S2N=1 BUILD_TYPE=Debug ./build.sh -c
 
 | Option                     | Default   | Meaning                                                                                  |
 | -------------------------- | --------- | ---------------------------------------------------------------------------------------- |
-| `IWN_ENABLE_GRPC`          | `0`       | Build the gRPC server/client (requires libhive).                                          |
+| `IWN_ENABLE_GRPC`          | `0`       | Build native gRPC with libhive or binary gRPC-Web in browsers.                            |
+| `IWN_EMSCRIPTEN_NODE`      | `0`       | Use Node.js raw TCP sockets with the wasm32 toolchain.                                    |
 | `IWN_ENABLE_HTTP2`         | `0`       | Build the HTTP/2 server transport (requires libhive).                                     |
 | `IWN_ENABLE_S2N`           | `0`       | Build the AWS s2n-tls TLS backend (fetched and compiled, needs `cmake` + OpenSSL `libcrypto`). |
 | `IWN_S2N_OPENSSL_DIR`      | auto      | Windows/MinGW OpenSSL prefix used by s2n-tls (`include/`, `lib`/`lib64` `libcrypto.a`).       |
@@ -42,7 +43,7 @@ IWN_ENABLE_GRPC=1 IWN_ENABLE_S2N=1 BUILD_TYPE=Debug ./build.sh -c
 The external dependency sources can be overridden with `IOWOW_URL`, `LIBHIVE_URL` and
 `IWN_S2N_URL`. The defaults use pinned iowow and s2n-tls releases and the libhive
 `main` branch. With `IWN_ENABLE_HTTP2=1`
-(or `IWN_ENABLE_GRPC=1`) the libhive static library and its public header are
+(or `IWN_ENABLE_GRPC=1` outside browsers) the libhive static library and its public header are
 installed next to `libiwnet` (`libhive.a` in the library directory and
 `include/hive.h`); `libiwnet.pc` exports the prefix include directory, so code
 that drives a libhive session directly (for example an HTTP/2 client) can
@@ -158,6 +159,57 @@ IW_TEST_FILTER=echo,multipart IWNET_RUN_TESTS=1 ./build.sh -c
 
 The C test cases are [iwtests.h](./src/iwtests.h) suites, see [TESTS.md](./TESTS.md)
 for the harness documentation and the project specific test layout.
+
+## Emscripten wasm32
+
+Use a separate cache for each target. Both builds produce static libraries
+and run callbacks on the JavaScript event loop without worker threads.
+The tests use Emscripten 6.0.13-git, Firefox in headless mode with Python 3,
+and Node.js 24. The Node.js build needs an SDK with `NODERAWSOCKETS` and
+asynchronous `epoll_wait` support.
+
+```sh
+# Browser client, including optional gRPC-Web
+IWNET_RUN_TESTS=1 IWN_ENABLE_GRPC=1 ./build.sh \
+  --toolchain=toolchains/emscripten-wasm32.autark -H autark-cache/web
+
+# Node.js clients and servers, including optional HTTP/2 and gRPC
+IWNET_RUN_TESTS=1 IWN_EMSCRIPTEN_NODE=1 IWN_ENABLE_HTTP2=1 IWN_ENABLE_GRPC=1 \
+  ./build.sh --toolchain=toolchains/emscripten-wasm32.autark -H autark-cache/node
+```
+
+Add `--prefix=/path/to/install` to install. Point `PKG_CONFIG_PATH` at
+`/path/to/install/lib/pkgconfig` and link with
+`emcc app.c $(pkg-config --static --cflags --libs libiwnet) -o app.js`.
+Omit `IWNET_RUN_TESTS` to build without the test runners.
+
+### Browsers
+
+* [iwn_fetch_start](src/wasm/iwn_fetch.h) copies the request and delivers a
+  buffered response. The handle expires when the callback starts.
+  `iwn_fetch_cancel` completes a pending request synchronously.
+* [WebSocket clients](src/ws/iwn_ws_client.h) use `ws://` or `wss://`.
+  The browser handles TLS, cookies, origin checks and control frames.
+  Custom handshake headers and manual ping/pong are unsupported.
+  The client fd is a poller handle that stays valid across retries.
+* Timers run automatically. `iwn_poller_poll` returns immediately.
+  Keep callback data alive until disposal and destroy the client from
+  `on_dispose`. HTTP requests have their own lifetime outside the poller.
+* [iwn_grpc_web_call](src/grpc/iwn_grpc_web.h) needs a binary gRPC-Web
+  endpoint with appropriate CORS headers. It accepts a single protobuf
+  request and delivers uncompressed messages after buffering the response.
+  Streaming uploads, text framing and compressed messages are unsupported.
+
+Browser builds exclude raw sockets, servers, local TLS engines and libhive.
+
+### Node.js
+
+`iwn_poller_poll` yields to Node.js through Asyncify while waiting for TCP
+events or timers. Use a single poller loop and keep callbacks short.
+The loopback tests cover HTTP/1.1, WebSockets and BearSSL, plus HTTP/2 and
+gRPC when enabled. The latter two use a build-local copy of libhive with a
+wasm32 stream layout check. Process management, threaded polling and s2n
+are unavailable on both wasm32 targets.
 
 ## Windows (MinGW-w64)
 

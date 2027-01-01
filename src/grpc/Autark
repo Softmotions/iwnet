@@ -26,6 +26,6 @@ set {
   -I SS{}
 }
 
-if { ${IWNET_BUILD_TESTS}
+if { ${IWNET_NATIVE_TESTS}
   include { tests/Autark }
 }

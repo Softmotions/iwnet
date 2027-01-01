@@ -11,6 +11,13 @@ check {
   fetch_resource.sh { fetch-url{${LIBHIVE_URL}} C{extern_libhive} LIBHIVE_SRC_DIR }
 }
 
+if { defined { SYSTEM_EMSCRIPTEN }
+  check {
+    hive_wasm.sh { ${LIBHIVE_SRC_DIR} C{hive-wasm32} }
+  }
+  set { LIBHIVE_SRC_DIR C{hive-wasm32} }
+}
+
 set {
   LIBHIVE_LIB 
   ^{ C{${INSTALL_LIB_DIR}} /libhive.a }
@@ -27,7 +34,10 @@ set {
 }
 
 run {
-  shell { ^{PREFIX= C{}} ^{LIBDIR= C{${INSTALL_LIB_DIR}}} make -C ${LIBHIVE_SRC_DIR} 
+  shell { ^{PREFIX= C{}} ^{LIBDIR= C{${INSTALL_LIB_DIR}}} make -C ${LIBHIVE_SRC_DIR}
+    if { defined { SYSTEM_EMSCRIPTEN }
+      set { _ OS=Emscripten AR=emar }
+    }
     if { eq { ${BUILD_TYPE} Release }
       set { _ release install } 
     } else {

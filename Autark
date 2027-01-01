@@ -1,10 +1,15 @@
 check {
   changelog_md.sh { S{CHANGELOG.md} }
   system.sh
-  test_blocks.sh { IW_BLOCKS }
   test_header.sh { arpa/inet.h HAVE_ARPA_INET_H } 
   test_header.sh { netinet/in.h HAVE_NETINET_IN_H } 
-  test_header.sh { winsock2.h HAVE_WINSOCK2_H }
+}
+
+if { !defined { SYSTEM_EMSCRIPTEN }
+  check {
+    test_blocks.sh { IW_BLOCKS }
+    test_header.sh { winsock2.h HAVE_WINSOCK2_H }
+  }
 }
 
 meta {
@@ -28,6 +33,7 @@ option { IWNET_RUN_TESTS          Build and run test cases }
 option { IWN_ENABLE_GRPC          Enable gRPC client. Default: 0  }
 option { IWN_ENABLE_HTTP2         Enable HTTP/2 server transport (requires libhive). Default: 0 }
 option { IWN_ENABLE_S2N           Enable AWS s2n-tls TLS implementation. Default: 0 }
+option { IWN_EMSCRIPTEN_NODE      Target Node.js raw sockets instead of browser APIs }
 option { IWNET_BUILD_FUZZ         Build fuzzy testing harness for the HTTP/1 request parser }
 option { IWNET_RUN_FUZZ           Build and run the portable fuzzy testing driver }
 option { ENABLE_FUZZ              Instrument the library for libFuzzer coverage }
@@ -79,17 +85,36 @@ env {
 }
 
 
+if { defined { SYSTEM_EMSCRIPTEN }
+  if { or { ${IWNET_BUILD_SHARED_LIBS} ${IWN_ENABLE_S2N} ${IWNET_BUILD_FUZZ} }
+    error { Emscripten requires a static build without s2n or fuzz targets }
+  }
+  if { !${IWN_EMSCRIPTEN_NODE}
+    set { IWN_BROWSER 1 }
+    if { ${IWN_ENABLE_HTTP2}
+      error { HTTP/2 server requires IWN_EMSCRIPTEN_NODE=1 }
+    }
+  }
+} else {
+  if { ${IWN_EMSCRIPTEN_NODE}
+    error { IWN_EMSCRIPTEN_NODE requires the Emscripten toolchain }
+  }
+  set { IWNET_NATIVE_TESTS ${IWNET_BUILD_TESTS} }
+}
+
 include { iowow.autark }
 
 set {
   IW_LIBHIVE_REQUIRED 0
 }
 
-if { ${IWN_ENABLE_GRPC} 
+if { and { ${IWN_ENABLE_GRPC} !${IWN_BROWSER} }
   set {
     IW_LIBHIVE_REQUIRED 1
   }
-  include { grpc.autark }
+  if { !${IWN_ENABLE_HTTP2}
+    include { grpc.autark }
+  }
 }
 
 if { ${IWN_ENABLE_HTTP2} 
@@ -105,6 +130,13 @@ if { ${IW_LIBHIVE_REQUIRED}
 
 set {
   LDFLAGS_PKGCONF_PUBLIC
+  if { defined { SYSTEM_EMSCRIPTEN }
+    if { ${IWN_BROWSER}
+      -sFETCH -lwebsocket.js
+    } else {
+      -sENVIRONMENT=node -sNODERAWSOCKETS -sASYNCIFY -sASYNCIFY_STACK_SIZE=65536 -sSTACK_SIZE=524288
+    }
+  }
   if { defined { SYSTEM_WINDOWS }
     -lws2_32
     -ladvapi32
@@ -190,6 +222,12 @@ set {
   }
   if { defined { SYSTEM_LINUX }
     -D_XOPEN_SOURCE=700
+  }
+  if { defined { SYSTEM_EMSCRIPTEN }
+    -D_GNU_SOURCE
+  }
+  if { ${IWN_EMSCRIPTEN_NODE}
+    -DIWN_EMSCRIPTEN_NODE -DBR_USE_GETENTROPY=1
   }
   if { defined { SYSTEM_DARWIN }
     -D_DARWIN_C_SOURCE

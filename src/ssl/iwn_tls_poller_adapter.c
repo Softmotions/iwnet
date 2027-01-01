@@ -1,4 +1,4 @@
-#include "iwnet.h"
+#include "iwn_tls.h"
 #include "iwn_tls_poller_adapter.h"
 #include "iwn_tls_config.h"
 #include "iwn_brssl_poller_adapter.h"
@@ -6,7 +6,9 @@
 #include "iwn_s2n_poller_adapter.h"
 #endif
 
+#include <iowow/basedefs.h>
 #include <iowow/iwlog.h>
+#include <stdint.h>
 
 #include <errno.h>
 #include <stdlib.h>
@@ -39,7 +41,11 @@ bool iwn_tls_impl_available(iwn_tls_impl_e impl) {
   _init();
   switch (impl) {
     case IWN_TLS_IMPL_BEARSSL:
+#ifdef IWN_BROWSER
+      return false;
+#else
       return true;
+#endif
     case IWN_TLS_IMPL_S2N:
 #ifdef IWN_ENABLE_S2N
       return true;
@@ -59,6 +65,8 @@ const char* iwn_tls_impl_name(iwn_tls_impl_e impl) {
   }
   return "unknown";
 }
+
+#ifndef IWN_BROWSER
 
 iwrc iwn_tls_client_poller_adapter(const struct iwn_tls_client_poller_adapter_spec *spec) {
   if (!spec) {
@@ -340,3 +348,5 @@ iwrc iwn_tls_client_poller_adapter_borrow(
                     "TLS implementation '%s' is not available", iwn_tls_impl_name(config->impl));
   return IWN_TLS_ERROR_NOT_AVAILABLE;
 }
+
+#endif // IWN_BROWSER

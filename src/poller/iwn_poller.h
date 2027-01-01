@@ -5,6 +5,7 @@
 /// - On Linux `epoll` used.
 /// - On Apple, FreeBSD `kqueue` used.
 /// - On Windows `WSAPoll` used.
+/// - Emscripten runs callbacks on a single thread, with TCP only on Node.js.
 
 #include <iowow/basedefs.h>
 
@@ -30,7 +31,7 @@ typedef int iwn_fd_t;
 /// after the period of time in milliseconds specified in `iwn_poller_task::timeout` field.
 #define IWN_POLLTIMEOUT (1U << 21)
 
-#ifdef __linux__
+#if defined(__linux__) || defined(__EMSCRIPTEN__)
 #define IWN_EPOLL
 #include <sys/epoll.h>
 #define IWN_POLLIN      EPOLLIN
@@ -160,7 +161,8 @@ IW_EXPORT iwrc iwn_poller_task(struct iwn_poller*, void (*task)(void*), void *ar
 IW_EXPORT void iwn_poller_flags_set(struct iwn_poller*, uint32_t flags);
 
 /// Starts poller poll event loop.
-/// @note Current thread will be blocked until event loop finished.
+/// @note Blocks until the loop finishes. In a browser, callbacks run on the
+/// browser event loop automatically and this function returns immediately.
 IW_EXPORT void iwn_poller_poll(struct iwn_poller*);
 
 /// Starts poller poll event loop in separate thread.

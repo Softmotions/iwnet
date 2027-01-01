@@ -1,0 +1,28 @@
+set {
+  parent { SOURCES }
+  ..${SOURCES}
+  wasm/iwn_fetch.c
+  ssl/iwn_tls_poller_adapter.c
+  ws/iwn_ws_client_emscripten.c
+  if { ${IWN_ENABLE_GRPC}
+    grpc/iwn_grpc.c
+    grpc/iwn_grpc_web.c
+  }
+}
+set {
+  parent { PUB_HDRS }
+  ..${PUB_HDRS}
+  wasm/iwn_fetch.h
+  ws/iwn_ws.h
+  ws/iwn_ws_client.h
+  ssl/iwn_tls.h
+  if { ${IWN_ENABLE_GRPC}
+    grpc/iwn_grpc.h
+    grpc/iwn_grpc_web.h
+  }
+}
+set {
+  root { CFLAGS }
+  ..${CFLAGS}
+  -DIWN_BROWSER -I SS{} -I S{src/ssl} -I S{src/ws} -I S{src/grpc}
+}

@@ -1,0 +1,55 @@
+cc {
+  set { _
+    if { ${IWN_EMSCRIPTEN_NODE}
+      node_test.c
+    } else {
+      browser_test.c
+    }
+  }
+  set { _
+    ..${CFLAGS_TESTS}
+    if { ${IWN_ENABLE_GRPC}
+      -DIWN_TEST_GRPC
+    }
+  }
+}
+
+run {
+  exec {
+    ${CC} ${CC_OBJS} ${LDFLAGS_TEST}
+    -sALLOW_MEMORY_GROWTH
+    if { ${IWN_EMSCRIPTEN_NODE}
+      set { _
+        -sEXIT_RUNTIME=1
+        --pre-js SS{node_http.js}
+        # Coalesce Wasm locals added by Asyncify and sanitizer instrumentation.
+        -O2
+        --embed-file ^{S{src/ws/tests/cert.pem} @cert.pem}
+        --embed-file ^{S{src/ws/tests/key.pem} @key.pem}
+      }
+    } else {
+      -sENVIRONMENT=web
+    }
+    -o test.js
+  }
+  consumes {
+    ${CC_OBJS} ${LIBIWNET_A}
+    if { ${IWN_EMSCRIPTEN_NODE}
+      set { _ SS{node_http.js} S{src/ws/tests/cert.pem} S{src/ws/tests/key.pem} }
+    }
+  }
+  produces { test.js test.wasm }
+}
+
+if { ${IWNET_RUN_TESTS}
+  run {
+    always
+    if { ${IWN_EMSCRIPTEN_NODE}
+      exec { node test.js }
+      exec { node test.js --ssl }
+    } else {
+      exec { python3 SS{browser_test.py} }
+    }
+    consumes { test.js test.wasm }
+  }
+}

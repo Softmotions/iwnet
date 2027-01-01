@@ -50,16 +50,20 @@ set {
 
 include { utils/Autark }
 include { poller/Autark }
-include { http/Autark }
-include { ws/Autark }
-include { ssl/Autark }
-include { wslay/Autark }
-include { bearssl/Autark }
-if { ${IWN_ENABLE_GRPC} 
-  include { grpc/Autark }
-}
-if { ${IWN_ENABLE_HTTP2} 
-  include { http2/Autark }
+if { ${IWN_BROWSER}
+  include { wasm/Autark }
+} else {
+  include { http/Autark }
+  include { ws/Autark }
+  include { ssl/Autark }
+  include { wslay/Autark }
+  include { bearssl/Autark }
+  if { ${IWN_ENABLE_GRPC}
+    include { grpc/Autark }
+  }
+  if { ${IWN_ENABLE_HTTP2}
+    include { http2/Autark }
+  }
 }
 
 cc {
@@ -72,10 +76,7 @@ cc {
     C{include/iowow/iowow.h}
     C{include/data_cacert.inc} 
     C{include/generated_mimegen.h} 
-    if { ${IWN_ENABLE_GRPC} 
-      ${LIBHIVE_HEADERS}
-    }
-    if { ${IWN_ENABLE_HTTP2} 
+    if { ${IW_LIBHIVE_REQUIRED}
       ${LIBHIVE_HEADERS}
     }
   }
@@ -199,6 +200,10 @@ if { ${IWNET_BUILD_SHARED_LIBS}
 
 install { ${INSTALL_PKGCONFIG_DIR} libiwnet.pc }
 install { ${IWNET_PUBLIC_HEADERS_DESTINATION} ${PUB_HDRS} }
+
+if { and { defined { SYSTEM_EMSCRIPTEN } ${IWNET_BUILD_TESTS} }
+  include { wasm/tests/Autark }
+}
 
 # Fuzzy testing harness of the HTTP/1 request parser
 if { ${IWNET_BUILD_FUZZ}

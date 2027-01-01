@@ -1,3 +1,4 @@
+#include "iwn_grpc_internal.h"
 #include "iwn_grpc_client.h"
 #include "iwn_poller.h"
 #include "iwn_poller_adapter.h"
@@ -148,35 +149,6 @@ static inline bool _hive_is_stream_closed(int stream_state) {
 static void _msg_slot_destroy(struct _msg_slot *slot) {
   if (slot && slot->pool) {
     iwpool_destroy(slot->pool);
-  }
-}
-
-static iwrc _grpc2rc(int err) {
-  if (!err) {
-    return 0;
-  }
-  static iwrc _codes[] = {
-    GRPC_ERROR_CANCELLED,
-    GRPC_ERROR,
-    GRPC_ERROR_INVALID_ARGUMENT,
-    GRPC_ERROR_DEADLINE_EXCEEDED,
-    GRPC_ERROR_NOT_FOUND,
-    GRPC_ERROR_ALREADY_EXISTS,
-    GRPC_ERROR_PERMISSION_DENIED,
-    GRPC_ERROR_RESOURCE_EXHAUSTED,
-    GRPC_ERROR_FAILED_PRECONDITION,
-    GRPC_ERROR_ABORTED,
-    GRPC_ERROR_OUT_OF_RANGE,
-    GRPC_ERROR_UNIMPLEMENTED,
-    GRPC_ERROR_INTERNAL,
-    GRPC_ERROR_UNAVAILABLE,
-    GRPC_ERROR_DATA_LOSS,
-    GRPC_ERROR_UNAUTHENTICATED,
-  };
-  if (err > 0 && err <= sizeof(_codes) / sizeof(_codes[0])) {
-    return _codes[err - 1];
-  } else {
-    return GRPC_ERROR;
   }
 }
 
@@ -830,7 +802,7 @@ static int _hcb_on_headers_complete(
       req->error_explained = iwpool_printf(req->pool, "Unexpected HTTP2 status code: %d Expected: 200",
                                            req->http_status);
     } else if (req->grpc_status) {
-      req->rc = _grpc2rc(req->grpc_status);
+      req->rc = iwn_grpc_status_rc(req->grpc_status);
     }
     if (  req->rc
        && (  req->spec.on_error

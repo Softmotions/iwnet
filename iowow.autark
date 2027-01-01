@@ -3,7 +3,7 @@ option { IOWOW_URL                IOWOW external project sources URL }
 if { !defined { IOWOW_URL } 
   set {
     IOWOW_URL
-    https://github.com/Softmotions/iowow/archive/refs/tags/v1.8.1.zip
+    https://github.com/Softmotions/iowow/archive/refs/tags/v1.8.2.zip
   }
 }
 
@@ -15,7 +15,7 @@ check {
 }
 
 run {
-  shell { ^{BUILD_TYPE= ${BUILD_TYPE}} autark --prefix C{} ${IOWOW_SRC_DIR} }
+  exec { SS{.autark/iowow_build.sh} C{} ${IOWOW_SRC_DIR} ${BUILD_TYPE} }
   consumes {
     ${IOWOW_SRC_DIR}
   }
@@ -25,14 +25,13 @@ run {
 }
 
 run-on-install {
-  shell { 
-    autark --prefix ${INSTALL_PREFIX} 
+  exec {
+    SS{.autark/iowow_build.sh} ${INSTALL_PREFIX} ${IOWOW_SRC_DIR} ${BUILD_TYPE}
     set { _ 
       if { ${IWNET_BUILD_SHARED_LIBS}
         -DIOWOW_BUILD_SHARED_LIBS=1
       }
     }
-    ${IOWOW_SRC_DIR} 
   }
 }
 

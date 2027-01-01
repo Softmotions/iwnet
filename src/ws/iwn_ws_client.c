@@ -630,7 +630,8 @@ bool iwn_ws_client_destroy(struct iwn_ws_client *ws) {
 
 static void _ws_reconnect(void *d) {
   struct iwn_ws_client *ws = d;
-  if (iwn_poller_alive(ws->spec.poller) && ws->reconnect_attempt++ < ws->spec.reconnect_attempts_num) {
+  if (  !ws->close_cas && iwn_poller_alive(ws->spec.poller)
+     && ws->reconnect_attempt++ < ws->spec.reconnect_attempts_num) {
     iwrc rc = _ws_connect(ws);
     if (!rc) {
       ws->reconnect_attempt = 0;
@@ -660,13 +661,13 @@ static void _on_poller_adapter_dispose(struct iwn_poller_adapter *pa, void *user
      || ws->reconnect_attempt >= ws->spec.reconnect_attempts_num) {
     _ws_dispose(ws);
   } else {
-    // Try reconnect
+    // on_cancel may destroy ws. Only a fired timer can reconnect.
     if (iwn_schedule(&(struct iwn_scheduler_spec) {
       .user_data = ws,
       .poller = ws->spec.poller,
       .timeout_ms = (uint32_t) ws->spec.reconnect_attempt_pause_sec * 1000,
       .on_cancel = _ws_reconnect_cancel,
-      .on_dispose = _ws_reconnect
+      .task_fn = _ws_reconnect
     })) {
       _ws_dispose(ws);
     }

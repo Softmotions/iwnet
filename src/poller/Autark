@@ -3,14 +3,20 @@ set {
     SOURCES
   }
   ..${SOURCES}
-  if { defined { SYSTEM_WINDOWS }
-    poller/iwn_proc_win32.c
+  if { defined { SYSTEM_EMSCRIPTEN }
+    poller/iwn_poller_emscripten.c
   } else {
-    poller/iwn_proc.c
+    if { defined { SYSTEM_WINDOWS }
+      poller/iwn_proc_win32.c
+    } else {
+      poller/iwn_proc.c
+    }
+    poller/iwn_poller.c
   }
-  poller/iwn_poller.c
   poller/iwn_scheduler.c
-  poller/iwn_direct_poller_adapter.c
+  if { !${IWN_BROWSER}
+    poller/iwn_direct_poller_adapter.c
+  }
   if { defined { SYSTEM_LINUX } 
     poller/iwn_watcher.c
   }
@@ -22,10 +28,14 @@ set {
   }
   ..${PUB_HDRS}
   poller/iwn_poller.h
-  poller/iwn_proc.h
+  if { !defined { SYSTEM_EMSCRIPTEN }
+    poller/iwn_proc.h
+  }
   poller/iwn_scheduler.h
   poller/iwn_poller_adapter.h
-  poller/iwn_direct_poller_adapter.h
+  if { !${IWN_BROWSER}
+    poller/iwn_direct_poller_adapter.h
+  }
   if { defined { SYSTEM_LINUX } 
     poller/iwn_watcher.h
   }
@@ -39,6 +49,6 @@ set {
   -I SS{}
 }
 
-if { ${IWNET_BUILD_TESTS} 
+if { ${IWNET_NATIVE_TESTS}
   include { tests/Autark }
 }
