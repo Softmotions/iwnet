@@ -1,21 +1,37 @@
-# [Unreleased]
+# [v1.8.3] - 2027-01-01
 
 - Added Windows x64 support with MinGW-w64 for HTTP/1.1, the web framework,
   reverse proxy, WebSockets and BearSSL. Autark builds static and shared
   libraries and can run the portable test suites under Wine.
+- Added HTTP/2 and gRPC over TCP on Windows with libhive. The optional
+  s2n-tls backend uses Winsock callbacks and links the target OpenSSL
+  `libcrypto.a` from `IWN_S2N_OPENSSL_DIR`.
 - Added a Windows poller backed by `WSAPoll` for sockets and timers. Socket
   APIs now use `iwn_fd_t`, which is pointer-sized on Windows and remains
-  `int` on Unix. Unix domain sockets, s2n-tls, HTTP/2 and gRPC remain
-  unavailable on Windows.
+  `int` on Unix. Unix domain sockets remain unsupported on Windows.
 - Added Windows process management using `CreateProcess`, dedicated pipe
   I/O threads and Job Objects for process groups.
 - Made `iwn_random.h`, `iwn_socket.h` and `vtables.h` public headers.
   The Windows pkg-config file now exposes the Winsock and Advapi32 dependencies.
 - Fixed cleanup of streamed HTTP request bodies and preserved binary data
   in uploads and file responses on Windows.
+- Fixed the lifetime of borrowed HTTP/2 response data during deferred writes
+  and prevented double frees on errors after transferring response buffers.
+- Both TLS backends now attempt to send `close_notify` before closing the
+  socket. The s2n adapter distinguishes a clean TLS shutdown from an
+  unexpected transport EOF, which reports `ECONNRESET`.
+- Fixed poller timeout updates made from event callbacks. WebSocket clients
+  now bound the wait for a blocked TLS shutdown with a two-second inactivity
+  timeout and close plain connections immediately.
+- Fixed a race where a stale hangup or poller cleanup could close a reused
+  descriptor and cancel a WebSocket reconnect timer.
 - Fixed incompatible callback types and unaligned integer accesses in the
   bundled BearSSL. Added regression tests for both issues.
+- Fixed the WebSocket server's formatted write error path and tightened
+  handling of allocation failures in the TLS adapters.
 - Updated the pinned iowow dependency to v1.8.1.
+- Fixed standalone source builds outside Git, included the MinGW toolchain
+  in Autark source distributions and set the ELF soname to `libiwnet.so.1`.
 
 # [v1.8.2] - 2026-12-24
 
