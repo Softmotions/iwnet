@@ -63,7 +63,11 @@ if { eq { ${BUILD_TYPE} Release }
   set {
     STRIP_CMD
     ${TOOLCHAIN_STRIP strip}
-    --strip-debug
+    if { defined { SYSTEM_DARWIN }
+      -S
+    } else {
+      --strip-debug
+    }
   }
 }
 
