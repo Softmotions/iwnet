@@ -1,3 +1,12 @@
+# [v1.8.5] - 2027-01-02
+
+- Fixed default `./build.sh` builds when `BUILD_TYPE` is not set: the nested
+  iowow build now receives a `BUILD_TYPE=` argument instead of failing on a
+  missing third argument.
+- Restored the `iowow/iwth.h` include in the poller, providing
+  `pthread_barrier_t` on macOS.
+- Release shared libraries are now stripped with `strip -S` on macOS.
+
 # [v1.8.4] - 2027-01-01
 
 - Added static Emscripten wasm32 builds for browsers and Node.js using
