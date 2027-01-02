@@ -11,11 +11,11 @@ check {
   fetch_resource.sh { fetch-url{${IOWOW_URL}} C{extern_iowow} IOWOW_SRC_DIR }
   # Installed before the iwnet script is evaluated: libiowow.pc is required by
   # the pkg-config calls in iwnet's Autark.
-  iowow_build.sh { C{} ${IOWOW_SRC_DIR} ${BUILD_TYPE} }
+  iowow_build.sh { C{} ${IOWOW_SRC_DIR} ^{BUILD_TYPE= ${BUILD_TYPE}} }
 }
 
 run {
-  exec { SS{.autark/iowow_build.sh} C{} ${IOWOW_SRC_DIR} ${BUILD_TYPE} }
+  exec { SS{.autark/iowow_build.sh} C{} ${IOWOW_SRC_DIR} ^{BUILD_TYPE= ${BUILD_TYPE}} }
   consumes {
     ${IOWOW_SRC_DIR}
   }
@@ -26,7 +26,7 @@ run {
 
 run-on-install {
   exec {
-    SS{.autark/iowow_build.sh} ${INSTALL_PREFIX} ${IOWOW_SRC_DIR} ${BUILD_TYPE}
+    SS{.autark/iowow_build.sh} ${INSTALL_PREFIX} ${IOWOW_SRC_DIR} ^{BUILD_TYPE= ${BUILD_TYPE}}
     set { _ 
       if { ${IWNET_BUILD_SHARED_LIBS}
         -DIOWOW_BUILD_SHARED_LIBS=1

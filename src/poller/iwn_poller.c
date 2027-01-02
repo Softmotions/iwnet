@@ -9,6 +9,7 @@
 #include <iowow/iwp.h>
 #include <iowow/iwtp.h>
 #include <iowow/iwhmap.h>
+#include <iowow/iwth.h>
 #include <iowow/iwarr.h>
 
 #include <stdint.h>
